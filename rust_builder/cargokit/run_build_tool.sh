@@ -2,7 +2,7 @@
 
 set -e
 
-BASEDIR=$(dirname "$0")
+BASEDIR=$(cd -- "$(dirname -- "$0")" && pwd)
 
 mkdir -p "$CARGOKIT_TOOL_TEMP_DIR"
 
@@ -72,6 +72,7 @@ fi
 
 # Run pub get if needed.
 if [ ! -f "$PACKAGE_HASH_FILE" ]; then
+    cp "$BUILD_TOOL_PKG_DIR/pubspec.lock" pubspec.lock
     "$DART" pub get --no-precompile
     "$DART" compile kernel bin/build_tool_runner.dart
     echo "$PACKAGE_HASH" > "$PACKAGE_HASH_FILE"
@@ -90,8 +91,9 @@ exit_code=$?
 
 # 253 means invalid snapshot version.
 if [ $exit_code == 253 ]; then
-  "$DART" pub get --no-precompile
-  "$DART" compile kernel bin/build_tool_runner.dart
+  cp "$BUILD_TOOL_PKG_DIR/pubspec.lock" pubspec.lock || exit $?
+  "$DART" pub get --no-precompile || exit $?
+  "$DART" compile kernel bin/build_tool_runner.dart || exit $?
   "$DART" bin/build_tool_runner.dill "$@"
   exit_code=$?
 fi

@@ -135,7 +135,10 @@ jobs:
         env:
           CARGOKIT_RUST_TOOLCHAIN: ${{ env.RUST_VERSION }}
           VELORA_UNSIGNED_APKS: ${{ steps.version.outputs.release_tag != '' && '1' || '0' }}
-        run: flutter build apk --no-pub --release --split-per-abi --target-platform android-arm,android-arm64,android-x64
+        run: |
+          # The release build regenerates the Android plugin registrant without dev plugins.
+          flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64,android-x64
+          git diff --exit-code -- pubspec.lock rust/Cargo.lock rust_builder/cargokit/build_tool/pubspec.lock
 
       - name: Verify and stage each ABI
         shell: bash
@@ -143,6 +146,9 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
           aapt2="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/aapt2"
+          readelf="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          elf="$(mktemp)"
+          trap 'rm -f "$elf"' EXIT
           mkdir -p apks
           for abi in $APK_ABIS; do
             apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
@@ -152,7 +158,8 @@ jobs:
               echo "::error::Unexpected Android package or version for $abi."
               exit 1
             fi
-            native_abis="$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && $3 ~ /\.so$/ { print $2 }' | sort -u)"
+            libraries="$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && $3 ~ /\.so$/')"
+            native_abis="$(printf '%s\n' "$libraries" | cut -d/ -f2 | sort -u)"
             if [[ "$native_abis" != "$abi" ]]; then
               echo "::error::APK for $abi has unexpected native architectures."
               exit 1
@@ -160,6 +167,20 @@ jobs:
             for library in libapp.so libflutter.so librust_lib_velora.so; do
               unzip -tq "$apk" "lib/$abi/$library"
             done
+            if [[ "$abi" != armeabi-v7a ]]; then
+              while IFS= read -r library; do
+                unzip -p "$apk" "$library" > "$elf"
+                alignments="$("$readelf" --program-headers --wide "$elf" |
+                  awk '$1 == "LOAD" { print $NF }')"
+                test -n "$alignments"
+                while IFS= read -r alignment; do
+                  if [[ ! "$alignment" =~ ^0x[[:xdigit:]]+$ ]] || (( alignment < 16384 )); then
+                    echo "::error::$library has an invalid or non-16 KiB-aligned ELF load segment."
+                    exit 1
+                  fi
+                done <<< "$alignments"
+              done <<< "$libraries"
+            fi
             cp "$apk" "apks/app-$abi-release.apk"
           done
           (cd apks && sha256sum app-*-release.apk > SHA256SUMS.txt)

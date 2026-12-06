@@ -90,6 +90,8 @@ flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
 
 正式发布从本次构建的 APK 签名，校验签名证书、APK 签名和 ZIP 对齐，再上传 `armeabi-v7a`、`arm64-v8a`、`x86_64` 三个 APK 及 `SHA256SUMS.txt`。所有附件上传成功后，工作流才公开 Release。已有的公开版本保留原有附件。 [GitHub Releases](https://github.com/blueokanna/Velora/releases)
 
+APK 文件名采用 `velora-<标签>-android-<ABI>.apk`。将三个 APK 与 `SHA256SUMS.txt` 下载到同一目录，用 `sha256sum --check SHA256SUMS.txt` 校验。只下载了适合设备的 APK 时，可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 <APK文件>` 计算摘要，再与清单中的对应条目比较。
+
 在仓库 **Settings → Secrets and variables → Actions** 配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。`ANDROID_KEYSTORE_BASE64` 使用 keystore 文件的 Base64 编码。Android 覆盖安装要求发布版本保持签名身份一致。 [Android 应用签名](https://developer.android.com/studio/publish/app-signing)
 
 ## 许可证

@@ -66,6 +66,20 @@ android {
 }
 
 dependencies {
+    constraints {
+        implementation("com.google.mlkit:barcode-scanning:17.3.0") {
+            because("ML Kit barcode scanning requires this version for 16 KB Android pages")
+        }
+        implementation("com.google.android.gms:play-services-mlkit-barcode-scanning:18.3.1") {
+            because("The optional Play services scanner also needs 16 KB page support")
+        }
+        implementation("androidx.camera:camera-camera2:1.4.2") {
+            because("The scanner needs CameraX native libraries that support 16 KB pages")
+        }
+        implementation("androidx.camera:camera-lifecycle:1.4.2") {
+            because("CameraX lifecycle and camera2 use the same version")
+        }
+    }
     androidTestImplementation("androidx.test:core:1.2.0")
     androidTestImplementation("androidx.test.ext:junit:1.1.1")
     androidTestImplementation("androidx.test:runner:1.2.0")

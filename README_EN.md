@@ -90,6 +90,8 @@ Push a `v`-prefixed tag that matches the version in `pubspec.yaml`. For example,
 
 The release job signs the APKs built by the same run and verifies their certificate, APK signature, and ZIP alignment. It uploads the `armeabi-v7a`, `arm64-v8a`, and `x86_64` APKs and `SHA256SUMS.txt` before making the release public. Existing published assets are retained. [GitHub Releases](https://github.com/blueokanna/Velora/releases)
 
+The APK filenames follow `velora-<tag>-android-<ABI>.apk`. To verify all three, download them alongside `SHA256SUMS.txt` and run `sha256sum --check SHA256SUMS.txt` in that directory. To verify an individual APK in PowerShell, run `Get-FileHash -Algorithm SHA256 <APK-file>` and compare the result with the matching entry.
+
 In the repository’s **Settings → Secrets and variables → Actions**, configure `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Use the Base64 encoding of the keystore file for `ANDROID_KEYSTORE_BASE64`. Android app updates require a consistent signing identity across releases. [Android app signing](https://developer.android.com/studio/publish/app-signing)
 
 ## License

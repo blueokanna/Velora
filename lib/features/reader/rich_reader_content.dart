@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
@@ -10,6 +9,9 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
+
+import '../../theme/app_theme.dart';
+import '../../theme/material_symbols.dart';
 
 const mediaChapterPrefix = 'velora-media-v1:';
 
@@ -95,11 +97,11 @@ class MarkdownReaderContent extends StatelessWidget {
             ),
             codeblockDecoration: BoxDecoration(
               color: theme.colorScheme.surfaceContainer,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: M3Shape.small,
             ),
           ),
           imageBuilder: (uri, title, alt) => _MarkdownImage(
-            uri: _resolveMarkdownImage(uri, documentPath),
+            source: _resolveMarkdownImage(uri, documentPath),
             semanticLabel: alt,
           ),
           onTapLink: (_, href, _) async {
@@ -146,17 +148,14 @@ class ComicReaderContent extends StatelessWidget {
           Expanded(
             child: ListView.builder(
               padding: padding,
-              scrollCacheExtent: const ScrollCacheExtent.viewport(1.5),
+              scrollCacheExtent: const ScrollCacheExtent.viewport(0.5),
               itemCount: images.length,
               itemBuilder: (context, index) => Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: RepaintBoundary(
-                  child: InteractiveViewer(
-                    minScale: 1,
-                    maxScale: 4,
-                    clipBehavior: Clip.none,
-                    child: _ReaderImage(source: images[index]),
-                  ),
+                child: InteractiveViewer(
+                  minScale: 1,
+                  maxScale: 4,
+                  child: _ReaderImage(source: images[index]),
                 ),
               ),
             ),
@@ -164,7 +163,11 @@ class ComicReaderContent extends StatelessWidget {
         else
           const Spacer(),
         if (hasAudio)
-          AudioReaderControls(url: audioUrl, localPath: localAudioPath),
+          AudioReaderControls(
+            key: ValueKey((audioUrl, localAudioPath)),
+            url: audioUrl,
+            localPath: localAudioPath,
+          ),
         Material(
           color: Theme.of(context).colorScheme.surfaceContainerLow,
           child: SafeArea(
@@ -175,7 +178,7 @@ class ComicReaderContent extends StatelessWidget {
                 IconButton(
                   tooltip: '上一章 / Previous',
                   onPressed: onPrevious,
-                  icon: const Icon(Icons.arrow_back),
+                  icon: const Icon(Symbols.arrow_back_rounded),
                 ),
                 SizedBox(
                   width: 104,
@@ -189,7 +192,7 @@ class ComicReaderContent extends StatelessWidget {
                 IconButton(
                   tooltip: '下一章 / Next',
                   onPressed: onNext,
-                  icon: const Icon(Icons.arrow_forward),
+                  icon: const Icon(Symbols.arrow_forward_rounded),
                 ),
               ],
             ),
@@ -212,11 +215,16 @@ class AudioReaderControls extends StatefulWidget {
 
 class _AudioReaderControlsState extends State<AudioReaderControls> {
   late final AudioPlayer _player = AudioPlayer();
+  StreamSubscription<PlayerException>? _errors;
+  int _loadVersion = 0;
   Object? _error;
 
   @override
   void initState() {
     super.initState();
+    _errors = _player.errorStream.listen((error) {
+      if (mounted) setState(() => _error = error);
+    });
     unawaited(_load());
   }
 
@@ -230,21 +238,32 @@ class _AudioReaderControlsState extends State<AudioReaderControls> {
   }
 
   Future<void> _load() async {
+    final request = ++_loadVersion;
+    final url = widget.url;
+    final path = widget.localPath;
     try {
       setState(() => _error = null);
       await _player.stop();
+      if (!mounted || request != _loadVersion) return;
       if (widget.localPath?.isNotEmpty ?? false) {
-        await _player.setFilePath(widget.localPath!);
+        await _player.setFilePath(path!);
       } else if (widget.url?.isNotEmpty ?? false) {
-        await _player.setUrl(widget.url!);
+        final uri = Uri.tryParse(url!);
+        if (uri == null ||
+            uri.host.isEmpty ||
+            (uri.scheme != 'http' && uri.scheme != 'https')) {
+          throw const FormatException('无效的在线音频地址');
+        }
+        await _player.setUrl(uri.toString());
       }
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted && request == _loadVersion) setState(() => _error = error);
     }
   }
 
   @override
   void dispose() {
+    unawaited(_errors?.cancel());
     unawaited(_player.dispose());
     super.dispose();
   }
@@ -256,20 +275,15 @@ class _AudioReaderControlsState extends State<AudioReaderControls> {
       return Material(
         color: colors.errorContainer,
         child: ListTile(
-          leading: Icon(Icons.error_outline, color: colors.onErrorContainer),
+          leading: Icon(Symbols.error_rounded, color: colors.onErrorContainer),
           title: Text(
             '音频加载失败',
             style: TextStyle(color: colors.onErrorContainer),
           ),
-          subtitle: Text(
-            '$_error',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
           trailing: IconButton(
             tooltip: '重试',
             onPressed: _load,
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Symbols.refresh_rounded),
           ),
         ),
       );
@@ -322,9 +336,9 @@ class _AudioReaderControlsState extends State<AudioReaderControls> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   IconButton(
-                    tooltip: '后退 15 秒',
-                    onPressed: () => _seekBy(const Duration(seconds: -15)),
-                    icon: const Icon(Icons.replay_10),
+                    tooltip: '后退 10 秒',
+                    onPressed: () => _seekBy(const Duration(seconds: -10)),
+                    icon: const Icon(Symbols.replay_10_rounded),
                   ),
                   StreamBuilder<PlayerState>(
                     stream: _player.playerStateStream,
@@ -347,14 +361,19 @@ class _AudioReaderControlsState extends State<AudioReaderControls> {
                         tooltip: playing ? '暂停' : '播放',
                         iconSize: 30,
                         onPressed: playing ? _player.pause : _player.play,
-                        icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                        icon: Icon(
+                          playing
+                              ? Symbols.pause_rounded
+                              : Symbols.play_arrow_rounded,
+                          fill: 1,
+                        ),
                       );
                     },
                   ),
                   IconButton(
-                    tooltip: '前进 15 秒',
-                    onPressed: () => _seekBy(const Duration(seconds: 15)),
-                    icon: const Icon(Icons.forward_10),
+                    tooltip: '前进 10 秒',
+                    onPressed: () => _seekBy(const Duration(seconds: 10)),
+                    icon: const Icon(Symbols.forward_10_rounded),
                   ),
                   PopupMenuButton<double>(
                     tooltip: '播放速度',
@@ -364,7 +383,7 @@ class _AudioReaderControlsState extends State<AudioReaderControls> {
                       for (final speed in const [0.75, 1.0, 1.25, 1.5, 2.0])
                         PopupMenuItem(value: speed, child: Text('${speed}x')),
                     ],
-                    icon: const Icon(Icons.speed),
+                    icon: const Icon(Symbols.speed_rounded),
                   ),
                 ],
               ),
@@ -394,11 +413,17 @@ class _AudioReaderControlsState extends State<AudioReaderControls> {
 }
 
 class _LatexInlineSyntax extends md.InlineSyntax {
-  _LatexInlineSyntax() : super(r'(?<!\\)\$(?!\$)(.+?)(?<!\\)\$');
+  _LatexInlineSyntax()
+    : super(
+        r'(?<!\$)\$(?![\s$])((?:\\[^\r\n]|[^\\$\r\n])+?)(?<!\s)\$(?![\d$])'
+        r'|\\\(((?:\\[^\r\n]|[^\\\r\n])*?)\\\)',
+      );
 
   @override
   bool onMatch(md.InlineParser parser, Match match) {
-    parser.addNode(md.Element.text('latex-inline', match[1] ?? ''));
+    parser.addNode(
+      md.Element.text('latex-inline', (match[1] ?? match[2]!).trim()),
+    );
     return true;
   }
 }
@@ -406,22 +431,53 @@ class _LatexInlineSyntax extends md.InlineSyntax {
 class _LatexBlockSyntax extends md.BlockSyntax {
   const _LatexBlockSyntax();
 
+  static final _opening = RegExp(r'^ {0,3}(\$\$|\\\[)(.*)$');
+  static final _blockBoundary = RegExp(
+    r'^ {0,3}(?:`{3,}|~{3,}|#{1,6}(?:\s|$))',
+  );
+
   @override
-  RegExp get pattern => RegExp(r'^\s*\$\$\s*$');
+  RegExp get pattern => _opening;
+
+  @override
+  bool canParse(md.BlockParser parser) => _closingLine(parser) != null;
+
+  int? _closingLine(md.BlockParser parser) {
+    final opening = pattern.firstMatch(parser.current.content);
+    if (opening == null) return null;
+    final close = opening[1] == r'$$' ? r'$$' : r'\]';
+    final firstLine = opening[2]!.trimRight();
+    if (firstLine.endsWith(close) && firstLine.length > close.length) return 0;
+    if (firstLine.isNotEmpty) return null;
+    var length = 0;
+    for (var index = 1; index <= 256; index++) {
+      final line = parser.peek(index)?.content;
+      if (line == null || _blockBoundary.hasMatch(line)) return null;
+      if (line.trim() == close) return index;
+      length += line.length;
+      if (length > 16384) return null;
+    }
+    return null;
+  }
 
   @override
   md.Node parse(md.BlockParser parser) {
+    final closingLine = _closingLine(parser)!;
+    final body = pattern.firstMatch(parser.current.content)![2]!.trimRight();
     parser.advance();
+    if (closingLine == 0) {
+      return md.Element.text(
+        'latex-block',
+        body.substring(0, body.length - 2).trim(),
+      );
+    }
     final lines = <String>[];
-    while (!parser.isDone) {
-      if (pattern.hasMatch(parser.current.content)) {
-        parser.advance();
-        break;
-      }
+    for (var index = 1; index < closingLine; index++) {
       lines.add(parser.current.content);
       parser.advance();
     }
-    return md.Element.text('latex-block', lines.join('\n'));
+    parser.advance();
+    return md.Element.text('latex-block', lines.join('\n').trim());
   }
 }
 
@@ -441,6 +497,9 @@ class _LatexBuilder extends MarkdownElementBuilder {
     TextStyle? preferredStyle,
     TextStyle? parentStyle,
   ) {
+    if (element.textContent.length > 16384) {
+      return Text(element.textContent, style: textStyle);
+    }
     final math = Math.tex(
       element.textContent,
       mathStyle: block ? MathStyle.display : MathStyle.text,
@@ -460,74 +519,155 @@ class _LatexBuilder extends MarkdownElementBuilder {
 }
 
 class _MarkdownImage extends StatelessWidget {
-  final Uri uri;
+  final String? source;
   final String? semanticLabel;
 
-  const _MarkdownImage({required this.uri, this.semanticLabel});
+  const _MarkdownImage({required this.source, this.semanticLabel});
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       label: semanticLabel,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(6),
-        child: _ReaderImage(source: uri.toString()),
+        borderRadius: M3Shape.small,
+        child: _ReaderImage(source: source, allowLocalFile: true),
       ),
     );
   }
 }
 
-class _ReaderImage extends StatelessWidget {
-  final String source;
+class _ReaderImage extends StatefulWidget {
+  final String? source;
+  final bool allowLocalFile;
 
-  const _ReaderImage({required this.source});
+  const _ReaderImage({required this.source, this.allowLocalFile = false});
+
+  @override
+  State<_ReaderImage> createState() => _ReaderImageState();
+}
+
+class _ReaderImageState extends State<_ReaderImage> {
+  ImageProvider? _image;
+  ResizeImage? _resized;
+
+  @override
+  void initState() {
+    super.initState();
+    _image = _provider();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReaderImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.source != widget.source ||
+        oldWidget.allowLocalFile != widget.allowLocalFile) {
+      _releaseImage();
+      _image = _provider();
+    }
+  }
+
+  @override
+  void dispose() {
+    _releaseImage();
+    super.dispose();
+  }
+
+  void _releaseImage() {
+    if (_image is MemoryImage) unawaited(_resized?.evict());
+    _resized = null;
+  }
+
+  ImageProvider? _provider() {
+    final source = widget.source;
+    if (source == null || source.isEmpty) return null;
+    if (source.startsWith('data:image/')) {
+      final comma = source.indexOf(',');
+      const maxBase64Chars = ((64 * 1024 * 1024 + 2) ~/ 3) * 4;
+      if (comma < 0 ||
+          comma > 100 ||
+          source.length - comma - 1 > maxBase64Chars ||
+          !source.substring(0, comma).endsWith(';base64')) {
+        return null;
+      }
+      try {
+        return MemoryImage(base64.decoder.convert(source, comma + 1));
+      } on FormatException {
+        return null;
+      }
+    }
+    final uri = Uri.tryParse(source);
+    if (uri == null) return null;
+    if ((uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty) {
+      return NetworkImage(uri.toString());
+    }
+    if (widget.allowLocalFile && uri.scheme == 'file') {
+      return FileImage(File.fromUri(uri));
+    }
+    return null;
+  }
+
+  static const _error = AspectRatio(
+    aspectRatio: 0.72,
+    child: Center(child: Icon(Symbols.broken_image_rounded, size: 44)),
+  );
 
   @override
   Widget build(BuildContext context) {
-    final uri = Uri.tryParse(source);
-    if (uri?.scheme == 'data') {
-      final bytes = uri?.data?.contentAsBytes();
-      if (bytes != null) {
-        return Image.memory(Uint8List.fromList(bytes), fit: BoxFit.contain);
-      }
-    }
-    if (uri?.scheme == 'http' || uri?.scheme == 'https') {
-      return Image.network(
-        source,
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.medium,
-        loadingBuilder: (context, child, progress) => progress == null
-            ? child
-            : const AspectRatio(
-                aspectRatio: 0.72,
-                child: Center(child: CircularProgressIndicator()),
-              ),
-        errorBuilder: (context, error, stackTrace) => const AspectRatio(
-          aspectRatio: 0.72,
-          child: Center(child: Icon(Icons.broken_image_outlined, size: 44)),
-        ),
-      );
-    }
-    final path = uri?.scheme == 'file' ? uri!.toFilePath() : source;
-    return Image.file(
-      File(path),
-      fit: BoxFit.contain,
-      filterQuality: FilterQuality.medium,
-      errorBuilder: (context, error, stackTrace) => const AspectRatio(
-        aspectRatio: 0.72,
-        child: Center(child: Icon(Icons.broken_image_outlined, size: 44)),
-      ),
+    final image = _image;
+    if (image == null) return _error;
+    final density = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final logicalWidth = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final pixelWidth = (logicalWidth * density).ceil().clamp(1, 1536);
+        if (_resized?.width != pixelWidth) {
+          _releaseImage();
+          _resized = ResizeImage(
+            image,
+            width: pixelWidth,
+            height: 4096,
+            policy: ResizeImagePolicy.fit,
+          );
+        }
+        return Image(
+          image: _resized!,
+          width: logicalWidth,
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.medium,
+          frameBuilder: (context, child, frame, synchronous) =>
+              frame != null || synchronous
+              ? child
+              : AspectRatio(
+                  aspectRatio: 0.72,
+                  child: ColoredBox(
+                    color: Theme.of(context).colorScheme.surfaceContainer,
+                  ),
+                ),
+          errorBuilder: (context, error, stackTrace) => _error,
+        );
+      },
     );
   }
 }
 
-Uri _resolveMarkdownImage(Uri uri, String documentPath) {
-  if (uri.hasScheme || documentPath.isEmpty) return uri;
-  final normalized = documentPath.replaceAll('\\', '/');
-  final slash = normalized.lastIndexOf('/');
-  final base = slash < 0 ? '' : normalized.substring(0, slash + 1);
-  return Uri.file(
-    '$base${Uri.decodeComponent(uri.toString())}',
-    windows: Platform.isWindows,
-  );
+String? _resolveMarkdownImage(Uri uri, String documentPath) {
+  if (uri.scheme == 'http' || uri.scheme == 'https' || uri.scheme == 'data') {
+    return uri.toString();
+  }
+  if (documentPath.isEmpty ||
+      uri.hasScheme ||
+      uri.hasAuthority ||
+      uri.path.startsWith('/') ||
+      uri.pathSegments.any(
+        (segment) =>
+            segment == '..' || segment.contains('/') || segment.contains('\\'),
+      )) {
+    return null;
+  }
+  return File(
+    documentPath,
+  ).absolute.uri.resolveUri(Uri(pathSegments: uri.pathSegments)).toString();
 }

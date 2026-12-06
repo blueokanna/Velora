@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::txt_book::rt;
 
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
 static CLIENT: Lazy<Client> = Lazy::new(|| {
     Client::builder()
         .user_agent("Velora/1.0 (Flutter; Rust)")
@@ -36,6 +38,7 @@ pub(crate) struct FetchOnceResponse {
 #[derive(Debug)]
 pub(crate) enum FetchOnceError {
     Cancelled,
+    BodyTooLarge,
     Request(reqwest::Error),
 }
 
@@ -75,7 +78,7 @@ pub(crate) async fn fetch_once_with_options(
         req = req.body(body.to_string());
     }
 
-    let response = match cancellation {
+    let mut response = match cancellation {
         Some(token) => tokio::select! {
             _ = token.cancelled() => return Err(FetchOnceError::Cancelled),
             result = req.send() => result.map_err(FetchOnceError::Request)?,
@@ -101,12 +104,28 @@ pub(crate) async fn fetch_once_with_options(
                 .find(|(key, _)| key.trim().eq_ignore_ascii_case("charset"))
                 .map(|(_, value)| value.trim().trim_matches('"').to_string())
         });
+    let read_body = async {
+        if response
+            .content_length()
+            .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err(FetchOnceError::BodyTooLarge);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(FetchOnceError::Request)? {
+            if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+                return Err(FetchOnceError::BodyTooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    };
     let bytes = match cancellation {
         Some(token) => tokio::select! {
             _ = token.cancelled() => return Err(FetchOnceError::Cancelled),
-            result = response.bytes() => result.map_err(FetchOnceError::Request)?,
+            result = read_body => result?,
         },
-        None => response.bytes().await.map_err(FetchOnceError::Request)?,
+        None => read_body.await?,
     };
     let encoding = ct_charset
         .as_deref()
@@ -135,10 +154,48 @@ pub async fn fetch_url(url: String, headers: Vec<(String, String)>) -> Result<Ht
         .map(|result| result.response)
         .map_err(|error| match error {
             FetchOnceError::Cancelled => anyhow!("请求已取消"),
-            FetchOnceError::Request(error) => anyhow!("请求失败: {error}"),
+            FetchOnceError::BodyTooLarge => anyhow!("书源响应超过 8 MiB"),
+            FetchOnceError::Request(error) => anyhow!("请求失败: {}", error.without_url()),
         })
 }
 
 pub fn http_get(url: String, headers: Vec<(String, String)>) -> Result<HttpResponse> {
     rt().block_on(fetch_url(url, headers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn source_response_limit_applies_without_content_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let _ = stream.read(&mut [0u8; 1024]);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let block = [b'x'; 32 * 1024];
+            for _ in 0..=MAX_RESPONSE_BYTES / block.len() {
+                if stream.write_all(&block).is_err() {
+                    break;
+                }
+            }
+        });
+        let result = rt().block_on(fetch_once(
+            &format!("http://{address}/chapter"),
+            &[],
+            Duration::from_secs(5),
+            None,
+        ));
+        assert!(matches!(result, Err(FetchOnceError::BodyTooLarge)));
+        server.join().unwrap();
+    }
 }

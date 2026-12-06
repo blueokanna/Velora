@@ -13,7 +13,6 @@ dependencies:
   flutter_localizations:
     sdk: flutter
 
-  cupertino_icons: ^1.0.8
   rust_lib_velora:
     path: rust_builder
   flutter_rust_bridge: 2.12.0
@@ -58,3 +57,8 @@ flutter:
   assets:
     - assets/light.png
     - assets/dark.png
+    - assets/material-symbols-LICENSE.txt
+  fonts:
+    - family: VeloraMaterialSymbolsRounded
+      fonts:
+        - asset: assets/material-symbols-rounded.ttf

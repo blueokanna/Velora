@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/motion.dart';
+
 class Breakpoints {
   Breakpoints._();
   static const double compact = 600;
@@ -47,6 +49,7 @@ class AdaptiveNavigationScaffold extends StatelessWidget {
         body: body,
         floatingActionButton: floatingActionButton,
         bottomNavigationBar: NavigationBar(
+          animationDuration: M3Motion.duration(context, M3Motion.medium2),
           selectedIndex: currentIndex,
           onDestinationSelected: onDestinationSelected,
           destinations: destinations,

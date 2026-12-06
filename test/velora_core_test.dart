@@ -1136,7 +1136,21 @@ void main() {
             width: 420,
             height: 720,
             child: MarkdownReaderContent(
-              data: '# Algebra\nInline: \$x^2\$\n\n\$\$\n\\int_0^1 x dx\n\$\$',
+              data: r'''
+# Algebra
+
+Inline: $x^2$ and \(y^2\).
+
+$$
+\int_0^1 x\,dx
+$$
+
+\[\frac{1}{2}\]
+
+$$
+
+## An incomplete delimiter preserves the next heading
+''',
               textStyle: TextStyle(fontSize: 18, color: Colors.black),
               documentPath: 'notes.md',
               padding: EdgeInsets.all(16),
@@ -1149,10 +1163,14 @@ void main() {
 
     expect(find.text('Algebra'), findsOneWidget);
     expect(
+      find.text('An incomplete delimiter preserves the next heading'),
+      findsOneWidget,
+    );
+    expect(
       find.byWidgetPredicate(
         (widget) => widget.runtimeType.toString() == 'Math',
       ),
-      findsNWidgets(2),
+      findsNWidgets(4),
     );
   });
 

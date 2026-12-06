@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 class M3Motion {
   M3Motion._();
@@ -32,4 +33,89 @@ class M3Motion {
   static const Duration extraLong2 = Duration(milliseconds: 800);
   static const Duration extraLong3 = Duration(milliseconds: 900);
   static const Duration extraLong4 = Duration(milliseconds: 1000);
+
+  static Duration duration(BuildContext context, Duration duration) =>
+      MediaQuery.disableAnimationsOf(context) ? Duration.zero : duration;
+
+  static AnimationStyle overlayStyle(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : const AnimationStyle(
+          duration: medium2,
+          reverseDuration: short4,
+          curve: emphasizedDecelerate,
+          reverseCurve: emphasized,
+        );
+
+  static SpringSimulation pageSpring(
+    double start,
+    double end,
+    double velocity,
+  ) {
+    const frequency = 22.0;
+    const spring = SpringDescription(mass: 1, stiffness: 484, damping: 44);
+    // Limit velocity toward the endpoint to keep the critically damped turn
+    // inside the page bounds without discarding a reversing gesture.
+    return SpringSimulation(
+      spring,
+      start,
+      end,
+      velocity.clamp(-frequency * start, frequency * (1 - start)).toDouble(),
+      snapToEnd: true,
+      tolerance: const Tolerance(distance: 0.001, velocity: 0.01),
+    );
+  }
+
+  static Widget routeTransition(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return reveal(child, animation.drive(CurveTween(curve: emphasized)));
+  }
+
+  static Widget reveal(Widget child, Animation<double> animation) =>
+      FadeTransition(
+        opacity: animation,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0, 0.025),
+            end: Offset.zero,
+          ).animate(animation),
+          child: child,
+        ),
+      );
+}
+
+class FluidSwitcher extends StatelessWidget {
+  const FluidSwitcher({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return AnimatedSwitcher(
+      duration: M3Motion.medium2,
+      reverseDuration: M3Motion.short4,
+      switchInCurve: M3Motion.emphasizedDecelerate,
+      switchOutCurve: M3Motion.standard,
+      transitionBuilder: M3Motion.reveal,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.center,
+        children: [
+          if (previous.isNotEmpty)
+            IgnorePointer(
+              child: ExcludeSemantics(
+                child: TickerMode(enabled: false, child: previous.last),
+              ),
+            ),
+          ?current,
+        ],
+      ),
+      child: child,
+    );
+  }
 }

@@ -32,6 +32,7 @@ class ReaderLayoutSpec {
       Platform.isAndroid;
 
   String get cacheKey => [
+    '2',
     rendererKind.name,
     maxWidth.round(),
     maxHeight.round(),

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show LicenseEntryWithLineBreaks, LicenseRegistry;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -32,6 +34,9 @@ Future<void> bootstrapVeloraApp({
   void Function(String docsPath)? initializeStorage,
 }) async {
   WidgetsFlutterBinding.ensureInitialized();
+  imageCache
+    ..maximumSize = 120
+    ..maximumSizeBytes = 32 * 1024 * 1024;
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
@@ -50,6 +55,12 @@ Future<void> bootstrapVeloraApp({
   if (beforeRun != null) {
     await beforeRun(context.docsPath, context.prefs);
   }
+
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(const [
+      'Material Symbols Rounded',
+    ], await rootBundle.loadString('assets/material-symbols-LICENSE.txt'));
+  });
 
   runApp(
     ProviderScope(

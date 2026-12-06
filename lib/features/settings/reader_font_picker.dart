@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/reader_fonts.dart';
 import '../../state/settings.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/material_symbols.dart';
+import '../../theme/motion.dart';
 
 Future<void> showReaderFontPicker(
   BuildContext context, {
@@ -14,6 +16,7 @@ Future<void> showReaderFontPicker(
 }) {
   return showModalBottomSheet<void>(
     context: context,
+    sheetAnimationStyle: M3Motion.overlayStyle(context),
     isScrollControlled: true,
     useSafeArea: true,
     builder: (context) => FractionallySizedBox(
@@ -70,7 +73,7 @@ class _ReaderFontPickerState extends ConsumerState<ReaderFontPicker> {
                 IconButton(
                   tooltip: '关闭',
                   onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
+                  icon: const Icon(Symbols.close_rounded),
                 ),
               ],
             ),
@@ -82,7 +85,7 @@ class _ReaderFontPickerState extends ConsumerState<ReaderFontPicker> {
               textInputAction: TextInputAction.search,
               decoration: InputDecoration(
                 hintText: '搜索 Google Fonts',
-                prefixIcon: const Icon(Icons.search),
+                prefixIcon: const Icon(Symbols.search_rounded),
                 suffixIcon: _query.isEmpty
                     ? null
                     : IconButton(
@@ -91,7 +94,7 @@ class _ReaderFontPickerState extends ConsumerState<ReaderFontPicker> {
                           _searchController.clear();
                           setState(() => _query = '');
                         },
-                        icon: const Icon(Icons.clear),
+                        icon: const Icon(Symbols.close_rounded),
                       ),
                 border: const OutlineInputBorder(),
               ),
@@ -101,21 +104,24 @@ class _ReaderFontPickerState extends ConsumerState<ReaderFontPicker> {
           ),
           const TabBar(
             tabs: [
-              Tab(icon: Icon(Icons.cloud_download_outlined), text: 'Google'),
-              Tab(icon: Icon(Icons.folder_outlined), text: '本地字体'),
+              Tab(icon: Icon(Symbols.cloud_download_rounded), text: 'Google'),
+              Tab(icon: Icon(Symbols.folder_rounded), text: '本地字体'),
             ],
           ),
           Expanded(
             child: TabBarView(
               children: [
                 ListView.builder(
-                  itemCount: googleFonts.length,
+                  itemCount: googleFonts.length + (_query.isEmpty ? 1 : 0),
                   itemExtent: 58,
                   itemBuilder: (context, index) {
-                    final family = googleFonts[index];
+                    final system = _query.isEmpty && index == 0;
+                    final family = system
+                        ? systemReaderFont
+                        : googleFonts[index - (_query.isEmpty ? 1 : 0)];
                     return _FontTile(
                       family: family,
-                      label: family,
+                      label: system ? '系统字体 / System font' : family,
                       selected: settings.readerFontFamily == family,
                       loading: _loadingFamily == family,
                       onTap: () => _selectFamily(family),
@@ -149,7 +155,7 @@ class _ReaderFontPickerState extends ConsumerState<ReaderFontPicker> {
               width: double.infinity,
               child: FilledButton.icon(
                 onPressed: _loadingFamily == null ? _importFont : null,
-                icon: const Icon(Icons.add),
+                icon: const Icon(Symbols.add_rounded),
                 label: const Text('导入 TTF / OTF'),
               ),
             ),
@@ -267,7 +273,11 @@ class _FontTile extends StatelessWidget {
               dimension: 24,
               child: CircularProgressIndicator(strokeWidth: 2.2),
             )
-          : Icon(selected ? Icons.check_circle : Icons.font_download_outlined),
+          : Icon(
+              selected
+                  ? Symbols.check_circle_rounded
+                  : Symbols.font_download_rounded,
+            ),
       title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: family.startsWith('VeloraLocal_')
           ? const Text('本地 / Local')
@@ -279,7 +289,7 @@ class _FontTile extends StatelessWidget {
           : IconButton(
               tooltip: '删除字体',
               onPressed: onDelete,
-              icon: const Icon(Icons.delete_outline),
+              icon: const Icon(Symbols.delete_rounded),
             ),
     );
   }
@@ -299,7 +309,7 @@ class _EmptyLocalFonts extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.font_download_outlined,
+              Symbols.font_download_rounded,
               size: 48,
               color: Theme.of(context).colorScheme.primary,
             ),
@@ -308,7 +318,7 @@ class _EmptyLocalFonts extends StatelessWidget {
             const SizedBox(height: 16),
             OutlinedButton.icon(
               onPressed: onImport,
-              icon: const Icon(Icons.add),
+              icon: const Icon(Symbols.add_rounded),
               label: const Text('导入字体'),
             ),
           ],

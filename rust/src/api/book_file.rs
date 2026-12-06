@@ -266,14 +266,18 @@ pub fn open_book_file(path: String) -> Result<BookMeta> {
         .and_then(|s| s.to_str())
         .unwrap_or("未命名")
         .to_string();
-    if extension(&path, &title).as_deref() == Some("txt") {
+    let format = extension(&path, &title);
+    if format.as_deref() == Some("txt") {
         return open_txt_file_meta(&p, path, title);
     }
-    if extension(&path, &title)
-        .as_deref()
-        .is_some_and(is_audio_extension)
-    {
+    if format.as_deref().is_some_and(is_audio_extension) {
         return Ok(audio_book_meta(path, title, std::fs::metadata(&p)?.len()));
+    }
+    if matches!(format.as_deref(), Some("cbz" | "zip")) {
+        let file = File::open(&p)?;
+        let size = file.metadata()?.len();
+        let parsed = parse_cbz(file, &title)?;
+        return Ok(meta_from_parsed(path, title, size, parsed));
     }
     let bytes = std::fs::read(&p)?;
     let locator = path;
@@ -294,7 +298,11 @@ pub fn read_book_chapter_file(path: String, start: u64, end: u64) -> Result<Stri
         Some("cbz" | "zip") => {
             let file = File::open(&path).with_context(|| format!("无法打开漫画文件: {path}"))?;
             let mut archive = ZipArchive::new(file).context("漫画压缩包结构无效")?;
-            return comic_entry_data_url(&mut archive, start as usize);
+            return comic_entry_data_url(
+                &mut archive,
+                usize::try_from(start)?,
+                MAX_COMIC_PAGE_BYTES,
+            );
         }
         _ => {}
     }
@@ -454,7 +462,7 @@ pub fn read_book_chapter_bytes(
     }
     if matches!(ext.as_deref(), Some("cbz" | "zip")) {
         let mut archive = ZipArchive::new(Cursor::new(bytes)).context("漫画压缩包结构无效")?;
-        return comic_entry_data_url(&mut archive, start as usize);
+        return comic_entry_data_url(&mut archive, usize::try_from(start)?, MAX_COMIC_PAGE_BYTES);
     }
     let parsed = parse_book(&locator, &title, &bytes)?;
     Ok(read_text_range(&parsed.text, start, end))
@@ -502,7 +510,7 @@ fn parse_book(locator: &str, title: &str, bytes: &[u8]) -> Result<ParsedBook> {
     match ext.as_deref() {
         Some("epub") => parse_epub(bytes, title),
         Some("md") | Some("markdown") => Ok(parse_markdown(bytes, title)),
-        Some("cbz") | Some("zip") => parse_cbz(bytes, title),
+        Some("cbz") | Some("zip") => parse_cbz(Cursor::new(bytes), title),
         Some(ext) if is_audio_extension(ext) => Ok(parse_audio(title, ext)),
         Some("mobi") | Some("azw") | Some("azw3") | Some("prc") => {
             parse_mobi(bytes, title, ext.as_deref().unwrap_or("mobi"))
@@ -676,8 +684,8 @@ fn markdown_chapters(text: &str) -> (Option<String>, Vec<BookChapter>) {
     (document_title, chapters)
 }
 
-fn parse_cbz(bytes: &[u8], title: &str) -> Result<ParsedBook> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).context("漫画压缩包结构无效")?;
+fn parse_cbz<R: Read + std::io::Seek>(reader: R, title: &str) -> Result<ParsedBook> {
+    let mut archive = ZipArchive::new(reader).context("漫画压缩包结构无效")?;
     let mut images = Vec::<(usize, String)>::new();
     for index in 0..archive.len() {
         let file = archive.by_index(index)?;
@@ -692,17 +700,16 @@ fn parse_cbz(bytes: &[u8], title: &str) -> Result<ParsedBook> {
         return Err(anyhow!("压缩包中没有可阅读的漫画图片"));
     }
     images.sort_by(|left, right| natural_path_cmp(&left.1, &right.1));
-    let cover_data_url = {
-        let bytes = read_comic_entry(&mut archive, images[0].0)?;
-        if bytes.len() <= 2 * 1024 * 1024 {
-            Some(format!(
-                "data:{};base64,{}",
-                mime_from_path(&images[0].1),
-                BASE64.encode(bytes)
-            ))
-        } else {
-            None
-        }
+    let (cover_index, _) = &images[0];
+    let cover_limit = 2 * 1024 * 1024;
+    let cover_data_url = if archive.by_index(*cover_index)?.size() <= cover_limit {
+        Some(comic_entry_data_url(
+            &mut archive,
+            *cover_index,
+            cover_limit,
+        )?)
+    } else {
+        None
     };
     let chapters = images
         .iter()
@@ -731,29 +738,34 @@ fn parse_cbz(bytes: &[u8], title: &str) -> Result<ParsedBook> {
 fn read_comic_entry<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     entry_index: usize,
+    limit: u64,
 ) -> Result<Vec<u8>> {
-    let mut file = archive.by_index(entry_index).context("漫画页索引无效")?;
+    let file = archive.by_index(entry_index).context("漫画页索引无效")?;
     if file.is_dir() || !is_comic_image(file.name()) {
         return Err(anyhow!("压缩包条目不是受支持的漫画图片"));
     }
-    if file.size() > MAX_COMIC_PAGE_BYTES {
-        return Err(anyhow!("漫画页超过 64MB 安全上限"));
+    if file.size() > limit {
+        return Err(anyhow!("漫画图片超过解压上限"));
     }
-    let mut bytes = Vec::with_capacity(file.size().min(MAX_COMIC_PAGE_BYTES) as usize);
-    file.read_to_end(&mut bytes)?;
+    let mut bytes = Vec::with_capacity(file.size() as usize);
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(anyhow!("漫画图片超过解压上限"));
+    }
     Ok(bytes)
 }
 
 fn comic_entry_data_url<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     entry_index: usize,
+    limit: u64,
 ) -> Result<String> {
     let path = archive
         .by_index(entry_index)
         .context("漫画页索引无效")?
         .name()
         .to_string();
-    let bytes = read_comic_entry(archive, entry_index)?;
+    let bytes = read_comic_entry(archive, entry_index, limit)?;
     Ok(format!(
         "data:{};base64,{}",
         mime_from_path(&path),

@@ -6,6 +6,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../theme/app_theme.dart';
+
 class LocalReaderFont {
   final String family;
   final String name;
@@ -36,7 +38,9 @@ class ReaderFonts {
   ReaderFonts._();
 
   static const _catalogKey = 'readerLocalFontsV1';
-  static final Set<String> _loadedLocalFamilies = <String>{};
+  static const _maxFontBytes = 32 * 1024 * 1024;
+  static final _localLoads = <String, Future<void>>{};
+  static final _googleLoads = <String, Future<void>>{};
   static List<String>? _googleFamilies;
 
   static List<String> get googleFamilies =>
@@ -75,10 +79,7 @@ class ReaderFonts {
     if (!lower.endsWith('.ttf') && !lower.endsWith('.otf')) {
       throw StateError('仅支持 TTF 和 OTF 字体');
     }
-    final bytes = await source.readAsBytes();
-    if (bytes.isEmpty || bytes.length > 32 * 1024 * 1024) {
-      throw StateError('字体文件为空或超过 32MB');
-    }
+    final bytes = await _readFontBytes(source);
     final fingerprint = _fingerprint(bytes);
     final family = 'VeloraLocal_$fingerprint';
     final existing = localFonts(prefs);
@@ -101,7 +102,10 @@ class ReaderFonts {
     final destination = File(
       '${directory.path}${Platform.pathSeparator}$fingerprint.$extension',
     );
-    if (!await destination.exists()) await destination.writeAsBytes(bytes);
+    await _ensureFontLoaded(family, () async => bytes);
+    if (!await destination.exists()) {
+      await destination.writeAsBytes(bytes, flush: true);
+    }
     final name = _fileStem(sourcePath);
     final font = LocalReaderFont(
       family: family,
@@ -109,15 +113,22 @@ class ReaderFonts {
       path: destination.path,
     );
     await _saveCatalog(prefs, [...existing, font]);
-    await _loadLocalBytes(font.family, bytes);
     return font;
   }
 
   static Future<void> prepare(SharedPreferences prefs, String family) async {
-    if (family.isEmpty || isGoogleFamily(family)) {
-      if (family.isEmpty) return;
-      GoogleFonts.getFont(family);
-      await GoogleFonts.pendingFonts();
+    if (family.isEmpty || family == systemReaderFont) return;
+    if (isGoogleFamily(family)) {
+      if (!AppTheme.useGoogleFonts) return;
+      await _googleLoads.putIfAbsent(family, () async {
+        try {
+          final style = GoogleFonts.getFont(family);
+          await GoogleFonts.pendingFonts([style]);
+        } catch (_) {
+          _googleLoads.remove(family);
+          rethrow;
+        }
+      });
       return;
     }
     final matches = localFonts(prefs).where((font) => font.family == family);
@@ -125,11 +136,8 @@ class ReaderFonts {
     await ensureLocalFont(matches.first);
   }
 
-  static Future<void> ensureLocalFont(LocalReaderFont font) async {
-    if (_loadedLocalFamilies.contains(font.family)) return;
-    final bytes = await File(font.path).readAsBytes();
-    await _loadLocalBytes(font.family, bytes);
-  }
+  static Future<void> ensureLocalFont(LocalReaderFont font) =>
+      _ensureFontLoaded(font.family, () => _readFontBytes(File(font.path)));
 
   static Future<void> removeLocalFont(
     SharedPreferences prefs,
@@ -143,22 +151,61 @@ class ReaderFonts {
     if (await file.exists()) await file.delete();
   }
 
-  static Future<void> _loadLocalBytes(String family, Uint8List bytes) async {
-    if (_loadedLocalFamilies.contains(family)) return;
-    final loader = FontLoader(family)
-      ..addFont(Future.value(ByteData.sublistView(bytes)));
-    await loader.load();
-    _loadedLocalFamilies.add(family);
+  static Future<void> _ensureFontLoaded(
+    String family,
+    Future<Uint8List> Function() read,
+  ) => _localLoads.putIfAbsent(family, () async {
+    try {
+      final bytes = await read();
+      final loader = FontLoader(family)
+        ..addFont(Future.value(ByteData.sublistView(bytes)));
+      await loader.load();
+    } catch (_) {
+      _localLoads.remove(family);
+      rethrow;
+    }
+  });
+
+  static Future<Uint8List> _readFontBytes(File file) async {
+    final input = await file.open();
+    try {
+      final size = await input.length();
+      if (size < 12 || size > _maxFontBytes) {
+        throw const FormatException('字体文件无效或超过 32 MiB');
+      }
+      final bytes = await input.read(size);
+      if (bytes.length != size) throw const FormatException('字体文件不完整');
+      final data = ByteData.sublistView(bytes);
+      final signature = data.getUint32(0);
+      final tables = data.getUint16(4);
+      final directoryEnd = 12 + tables * 16;
+      if ((signature != 0x00010000 && signature != 0x4f54544f) ||
+          tables == 0 ||
+          directoryEnd > size) {
+        throw const FormatException('TTF/OTF 字体目录无效');
+      }
+      for (var entry = 12; entry < directoryEnd; entry += 16) {
+        final offset = data.getUint32(entry + 8);
+        final length = data.getUint32(entry + 12);
+        if (offset > size || length > size - offset) {
+          throw const FormatException('TTF/OTF 字体表越界');
+        }
+      }
+      return bytes;
+    } finally {
+      await input.close();
+    }
   }
 
   static Future<void> _saveCatalog(
     SharedPreferences prefs,
     List<LocalReaderFont> fonts,
-  ) {
-    return prefs.setString(
+  ) async {
+    final saved = await prefs.setString(
       _catalogKey,
       jsonEncode(fonts.map((font) => font.toJson()).toList()),
     );
+    if (!saved) throw StateError('字体目录保存失败');
   }
 
   static String _fileStem(String path) {

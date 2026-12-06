@@ -15,6 +15,8 @@ import '../../src/rust/api/storage.dart' as rs;
 import '../../state/bookshelf.dart';
 import '../../state/settings.dart';
 import '../../state/sources.dart';
+import '../../theme/material_symbols.dart';
+import '../../theme/motion.dart';
 
 class DiscoverPage extends ConsumerStatefulWidget {
   const DiscoverPage({super.key});
@@ -436,7 +438,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
             ),
           )
         : RefreshIndicator(
-            key: ValueKey('discover-results-$showingSearch-${items.length}'),
+            key: ValueKey('discover-results-$showingSearch'),
             onRefresh: showingSearch
                 ? _search
                 : () => _loadRecommendations(sources),
@@ -455,9 +457,11 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                   );
                 }
                 final result = items[index - 1];
-                return _AnimatedSearchResultTile(
-                  index: index,
-                  result: result,
+                return ListTile(
+                  leading: _SearchResultCover(url: result.coverUrl),
+                  title: Text(result.name),
+                  subtitle: Text('${result.author} · ${result.sourceName}'),
+                  trailing: const Icon(Symbols.chevron_right_rounded),
                   onTap: () => _addOnlineBook(result),
                 );
               },
@@ -478,7 +482,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2.5),
                   )
-                : const Icon(Icons.refresh),
+                : const Icon(Symbols.refresh_rounded),
           ),
         ],
         bottom: PreferredSize(
@@ -488,18 +492,18 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
             child: SearchBar(
               controller: _controller,
               hintText: l10n.searchHint,
-              leading: const Icon(Icons.search),
+              leading: const Icon(Symbols.search_rounded),
               trailing: [
                 if (_controller.text.trim().isNotEmpty)
                   IconButton(
-                    icon: const Icon(Icons.close),
+                    icon: const Icon(Symbols.close_rounded),
                     onPressed: () {
                       _controller.clear();
                       _loadRecommendations(sources);
                     },
                   ),
                 IconButton(
-                  icon: const Icon(Icons.arrow_forward),
+                  icon: const Icon(Symbols.arrow_forward_rounded),
                   onPressed: _search,
                 ),
               ],
@@ -510,33 +514,8 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
       ),
       body: Stack(
         children: [
-          Positioned.fill(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              reverseDuration: const Duration(milliseconds: 180),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              transitionBuilder: (child, animation) {
-                final curved = CurvedAnimation(
-                  parent: animation,
-                  curve: Curves.easeOutCubic,
-                  reverseCurve: Curves.easeInCubic,
-                );
-                return FadeTransition(
-                  opacity: curved,
-                  child: SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0, 0.025),
-                      end: Offset.zero,
-                    ).animate(curved),
-                    child: child,
-                  ),
-                );
-              },
-              child: body,
-            ),
-          ),
-          if (_loading && items.isNotEmpty)
+          Positioned.fill(child: FluidSwitcher(child: body)),
+          if (_loading && !MediaQuery.disableAnimationsOf(context))
             Positioned(
               top: 0,
               left: 0,
@@ -553,68 +532,8 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
   }
 }
 
-class _AnimatedSearchResultTile extends StatelessWidget {
-  final int index;
-  final bs.SearchResult result;
-  final VoidCallback onTap;
-
-  const _AnimatedSearchResultTile({
-    required this.index,
-    required this.result,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final delay = Duration(milliseconds: (index.clamp(0, 8) * 28).toInt());
-    return TweenAnimationBuilder<double>(
-      key: ValueKey(
-        result.bookUrl.isEmpty
-            ? '${result.sourceName}-${result.name}-${result.author}'
-            : result.bookUrl,
-      ),
-      tween: Tween(begin: 0, end: 1),
-      duration: Duration(milliseconds: 260 + delay.inMilliseconds),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, child) {
-        return Opacity(
-          opacity: value,
-          child: Transform.translate(
-            offset: Offset(0, 12 * (1 - value)),
-            child: child,
-          ),
-        );
-      },
-      child: ListTile(
-        leading: _SearchResultCover(url: result.coverUrl),
-        title: Text(result.name),
-        subtitle: Text('${result.author} · ${result.sourceName}'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: onTap,
-      ),
-    );
-  }
-}
-
-class _DiscoverSkeletonList extends StatefulWidget {
+class _DiscoverSkeletonList extends StatelessWidget {
   const _DiscoverSkeletonList({super.key});
-
-  @override
-  State<_DiscoverSkeletonList> createState() => _DiscoverSkeletonListState();
-}
-
-class _DiscoverSkeletonListState extends State<_DiscoverSkeletonList>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1300),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -622,71 +541,60 @@ class _DiscoverSkeletonListState extends State<_DiscoverSkeletonList>
       padding: const EdgeInsets.only(top: 8, bottom: 24),
       itemCount: 8,
       separatorBuilder: (context, index) => const Divider(height: 1),
-      itemBuilder: (context, index) =>
-          _SkeletonTile(animation: _controller, compact: index == 0),
+      itemBuilder: (context, index) => _SkeletonTile(compact: index == 0),
     );
   }
 }
 
 class _SkeletonTile extends StatelessWidget {
-  final Animation<double> animation;
   final bool compact;
 
-  const _SkeletonTile({required this.animation, required this.compact});
+  const _SkeletonTile({required this.compact});
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: animation,
-      builder: (context, child) {
-        final alpha = 0.34 + animation.value * 0.28;
-        final base = colorScheme.surfaceContainerHighest.withValues(
-          alpha: alpha,
-        );
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            compact ? 12 : 10,
-            16,
-            compact ? 12 : 10,
+    final base = Theme.of(context).colorScheme.surfaceContainerHighest;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        compact ? 12 : 10,
+        16,
+        compact ? 12 : 10,
+      ),
+      child: Row(
+        children: [
+          _SkeletonBlock(
+            width: compact ? 36 : 42,
+            height: compact ? 36 : 56,
+            radius: compact ? 18 : 8,
+            color: base,
           ),
-          child: Row(
-            children: [
-              _SkeletonBlock(
-                width: compact ? 36 : 42,
-                height: compact ? 36 : 56,
-                radius: compact ? 18 : 8,
-                color: base,
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _SkeletonBlock(
-                      width: double.infinity,
-                      height: compact ? 16 : 18,
-                      radius: 999,
-                      color: base,
-                    ),
-                    const SizedBox(height: 10),
-                    FractionallySizedBox(
-                      widthFactor: compact ? 0.46 : 0.68,
-                      child: _SkeletonBlock(
-                        width: double.infinity,
-                        height: 14,
-                        radius: 999,
-                        color: base,
-                      ),
-                    ),
-                  ],
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _SkeletonBlock(
+                  width: double.infinity,
+                  height: compact ? 16 : 18,
+                  radius: 999,
+                  color: base,
                 ),
-              ),
-            ],
+                const SizedBox(height: 10),
+                FractionallySizedBox(
+                  widthFactor: compact ? 0.46 : 0.68,
+                  child: _SkeletonBlock(
+                    width: double.infinity,
+                    height: 14,
+                    radius: 999,
+                    color: base,
+                  ),
+                ),
+              ],
+            ),
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 }
@@ -736,7 +644,7 @@ class _SearchResultCover extends StatelessWidget {
         borderRadius: BorderRadius.circular(6),
       ),
       child: Icon(
-        Icons.menu_book_outlined,
+        Symbols.menu_book_rounded,
         color: colorScheme.onSurfaceVariant,
       ),
     );
@@ -749,6 +657,7 @@ class _SearchResultCover extends StatelessWidget {
         value,
         width: 42,
         height: 56,
+        cacheWidth: (42 * MediaQuery.devicePixelRatioOf(context)).ceil(),
         fit: BoxFit.cover,
         errorBuilder: (_, error, stackTrace) => fallback,
       ),

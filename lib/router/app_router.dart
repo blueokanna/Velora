@@ -10,21 +10,21 @@ import '../features/settings/settings_page.dart';
 import '../features/sources/sources_page.dart';
 import '../l10n/app_localizations.dart';
 import '../src/rust/api/storage.dart' as rs;
+import '../theme/material_symbols.dart';
 import '../theme/motion.dart';
 import '../widgets/responsive.dart';
 
-final _rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'velora-root');
-final _shellNavigatorKey = GlobalKey<NavigatorState>(
-  debugLabel: 'velora-shell',
-);
-
 final appRouterProvider = Provider<GoRouter>((ref) {
-  return GoRouter(
-    navigatorKey: _rootNavigatorKey,
+  final rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'velora-root');
+  final shellNavigatorKey = GlobalKey<NavigatorState>(
+    debugLabel: 'velora-shell',
+  );
+  final router = GoRouter(
+    navigatorKey: rootNavigatorKey,
     initialLocation: '/bookshelf',
     routes: [
       ShellRoute(
-        navigatorKey: _shellNavigatorKey,
+        navigatorKey: shellNavigatorKey,
         builder: (context, state, child) => _Shell(state: state, child: child),
         routes: [
           GoRoute(path: '/bookshelf', builder: (c, s) => const BookshelfPage()),
@@ -34,74 +34,39 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/reader',
-        pageBuilder: (c, s) => CustomTransitionPage<void>(
-          key: s.pageKey,
-          transitionDuration: M3Motion.medium4,
-          reverseTransitionDuration: M3Motion.medium2,
-          child: ReaderPage(
-            bookId: s.uri.queryParameters['bookId'] ?? '',
-            initialBook: s.extra is rs.BookshelfEntry
-                ? s.extra as rs.BookshelfEntry
-                : null,
-          ),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final fade = CurvedAnimation(
-              parent: animation,
-              curve: M3Motion.standardDecelerate,
-            );
-            final scale = Tween<double>(begin: 0.98, end: 1).animate(fade);
-            final slide = Tween<Offset>(
-              begin: const Offset(0.02, 0.02),
-              end: Offset.zero,
-            ).animate(fade);
-            return FadeTransition(
-              opacity: fade,
-              child: SlideTransition(
-                position: slide,
-                child: ScaleTransition(scale: scale, child: child),
-              ),
-            );
-          },
-        ),
+        pageBuilder: _readerPage,
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/reader/:bookId',
-        pageBuilder: (c, s) => CustomTransitionPage<void>(
-          key: s.pageKey,
-          transitionDuration: M3Motion.medium4,
-          reverseTransitionDuration: M3Motion.medium2,
-          child: ReaderPage(
-            bookId: s.pathParameters['bookId'] ?? '',
-            initialBook: s.extra is rs.BookshelfEntry
-                ? s.extra as rs.BookshelfEntry
-                : null,
-          ),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final fade = CurvedAnimation(
-              parent: animation,
-              curve: M3Motion.standardDecelerate,
-            );
-            final scale = Tween<double>(begin: 0.98, end: 1).animate(fade);
-            final slide = Tween<Offset>(
-              begin: const Offset(0.02, 0.02),
-              end: Offset.zero,
-            ).animate(fade);
-            return FadeTransition(
-              opacity: fade,
-              child: SlideTransition(
-                position: slide,
-                child: ScaleTransition(scale: scale, child: child),
-              ),
-            );
-          },
-        ),
+        pageBuilder: _readerPage,
       ),
     ],
   );
+  ref.onDispose(router.dispose);
+  return router;
 });
+
+Page<void> _readerPage(BuildContext context, GoRouterState state) {
+  final bookId =
+      state.pathParameters['bookId'] ??
+      state.uri.queryParameters['bookId'] ??
+      '';
+  final initialBook = state.extra;
+  return CustomTransitionPage<void>(
+    key: state.pageKey,
+    transitionDuration: M3Motion.duration(context, M3Motion.medium4),
+    reverseTransitionDuration: M3Motion.duration(context, M3Motion.medium2),
+    transitionsBuilder: M3Motion.routeTransition,
+    child: ReaderPage(
+      key: ValueKey(bookId),
+      bookId: bookId,
+      initialBook: initialBook is rs.BookshelfEntry ? initialBook : null,
+    ),
+  );
+}
 
 class _Shell extends StatelessWidget {
   final GoRouterState state;
@@ -114,29 +79,25 @@ class _Shell extends StatelessWidget {
     final destinations = <_Dest>[
       _Dest(
         l10n.bookshelf,
-        Icons.menu_book_outlined,
-        Icons.menu_book,
+        Symbols.menu_book_rounded,
         '/bookshelf',
         AppKeys.navBookshelf,
       ),
       _Dest(
         l10n.discover,
-        Icons.explore_outlined,
-        Icons.explore,
+        Symbols.explore_rounded,
         '/discover',
         AppKeys.navDiscover,
       ),
       _Dest(
         l10n.bookSources,
-        Icons.cloud_outlined,
-        Icons.cloud,
+        Symbols.cloud_rounded,
         '/sources',
         AppKeys.navSources,
       ),
       _Dest(
         l10n.settings,
-        Icons.settings_outlined,
-        Icons.settings,
+        Symbols.settings_rounded,
         '/settings',
         AppKeys.navSettings,
       ),
@@ -154,7 +115,7 @@ class _Shell extends StatelessWidget {
               icon: KeyedSubtree(key: d.key, child: Icon(d.icon)),
               selectedIcon: KeyedSubtree(
                 key: d.key,
-                child: Icon(d.selectedIcon),
+                child: Icon(d.icon, fill: 1),
               ),
               label: d.label,
             ),
@@ -168,8 +129,7 @@ class _Shell extends StatelessWidget {
 class _Dest {
   final String label;
   final IconData icon;
-  final IconData selectedIcon;
   final String path;
   final Key key;
-  const _Dest(this.label, this.icon, this.selectedIcon, this.path, this.key);
+  const _Dest(this.label, this.icon, this.path, this.key);
 }

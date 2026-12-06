@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:velora/theme/material_symbols.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,7 +37,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(Icons.file_upload_outlined).first);
+    await tester.tap(find.byIcon(Symbols.upload_rounded).first);
     await tester.pumpAndSettle();
 
     final importButtonFinder = find.widgetWithText(FilledButton, '导入');

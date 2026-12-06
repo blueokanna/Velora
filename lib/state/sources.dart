@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:charset/charset.dart';
 import 'package:flutter_riverpod/legacy.dart';
@@ -1134,6 +1135,7 @@ Future<List<String>> _fetchImportPayloads(
 }
 
 Future<String> _requestImportBody(String url) async {
+  const maxBytes = 8 * 1024 * 1024;
   final uri = Uri.parse(url);
   final client = RetryClient(
     http.Client(),
@@ -1141,28 +1143,39 @@ Future<String> _requestImportBody(String url) async {
     whenError: (error, _) =>
         error is SocketException || error is TimeoutException,
   );
-  try {
-    final response = await client
-        .get(
-          uri,
-          headers: {
-            'Accept': 'application/json,text/plain,text/html,*/*',
-            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-            'Cache-Control': 'no-cache',
-            'Connection': 'keep-alive',
-            'Referer': '${uri.scheme}://${uri.host}/',
-            'User-Agent':
-                'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36 Velora/1.0',
-          },
-        )
-        .timeout(const Duration(seconds: 15));
+  final request = http.Request('GET', uri)
+    ..headers.addAll({
+      'Accept': 'application/json,text/plain,text/html,*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'Referer': '${uri.scheme}://${uri.host}/',
+      'User-Agent':
+          'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36 Velora/1.0',
+    });
+  Future<String> read() async {
+    final response = await client.send(request);
     if (response.statusCode < 200 || response.statusCode >= 400) {
       throw StateError('HTTP ${response.statusCode}');
     }
+    if ((response.contentLength ?? 0) > maxBytes) {
+      throw StateError('导入响应超过 8 MiB');
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      if (chunk.length > maxBytes - bytes.length) {
+        throw StateError('导入响应超过 8 MiB');
+      }
+      bytes.add(chunk);
+    }
     return decodeImportResponseBody(
-      response.bodyBytes,
+      bytes.takeBytes(),
       contentType: response.headers['content-type'],
     ).trim();
+  }
+
+  try {
+    return await read().timeout(const Duration(seconds: 15));
   } finally {
     client.close();
   }

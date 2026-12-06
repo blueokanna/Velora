@@ -5,6 +5,8 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../state/sources.dart';
+import '../../theme/material_symbols.dart';
+import '../../theme/motion.dart';
 
 class SourcesPage extends ConsumerStatefulWidget {
   const SourcesPage({super.key});
@@ -17,6 +19,7 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
   Future<void> _import() async {
     final result = await showDialog<_ImportDialogResult>(
       context: context,
+      animationStyle: M3Motion.overlayStyle(context),
       barrierDismissible: false,
       builder: (_) => const _ImportSourcesDialog(),
     );
@@ -47,7 +50,7 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
         title: Text(l10n.bookSources),
         actions: [
           IconButton(
-            icon: const Icon(Icons.file_upload_outlined),
+            icon: const Icon(Symbols.upload_rounded),
             tooltip: l10n.importJson,
             onPressed: _import,
           ),
@@ -61,7 +64,7 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      Icons.cloud_outlined,
+                      Symbols.cloud_rounded,
                       size: 80,
                       color: Theme.of(context).colorScheme.primary,
                     ),
@@ -79,7 +82,7 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
                     const SizedBox(height: 16),
                     FilledButton.icon(
                       onPressed: _import,
-                      icon: const Icon(Icons.file_upload_outlined),
+                      icon: const Icon(Symbols.upload_rounded),
                       label: Text(l10n.importJson),
                     ),
                   ],
@@ -102,7 +105,7 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
                   onChanged: (v) =>
                       ref.read(sourcesProvider.notifier).toggle(src.url, v),
                   secondary: IconButton(
-                    icon: const Icon(Icons.delete_outline),
+                    icon: const Icon(Symbols.delete_rounded),
                     onPressed: () =>
                         ref.read(sourcesProvider.notifier).remove(src.url),
                   ),
@@ -202,10 +205,14 @@ class _ImportSourcesDialogState extends ConsumerState<_ImportSourcesDialog> {
       ).showSnackBar(SnackBar(content: Text(l10n.cameraPermissionRequired)));
       return;
     }
+    final motion = M3Motion.overlayStyle(context);
     final scanned = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(
+      PageRouteBuilder<String>(
         fullscreenDialog: true,
-        builder: (_) => const _ScanSourceQrPage(),
+        transitionDuration: motion.duration!,
+        reverseTransitionDuration: motion.reverseDuration!,
+        transitionsBuilder: M3Motion.routeTransition,
+        pageBuilder: (_, _, _) => const _ScanSourceQrPage(),
       ),
     );
     if (!mounted || scanned == null || scanned.trim().isEmpty) return;
@@ -257,7 +264,7 @@ class _ImportSourcesDialogState extends ConsumerState<_ImportSourcesDialog> {
                 alignment: Alignment.centerRight,
                 child: OutlinedButton.icon(
                   onPressed: _running ? null : _scanQrAndImport,
-                  icon: const Icon(Icons.qr_code_scanner),
+                  icon: const Icon(Symbols.qr_code_scanner_rounded),
                   label: Text(l10n.importByQrCode),
                 ),
               ),

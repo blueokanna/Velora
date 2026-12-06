@@ -24,6 +24,7 @@ import '../../state/bookshelf.dart';
 import '../../state/settings.dart';
 import '../../state/sources.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/material_symbols.dart';
 import '../../theme/motion.dart';
 import '../../widgets/page_turn.dart';
 import 'android_static_layout.dart';
@@ -96,6 +97,7 @@ class _ReaderPerfBudget {
 }
 
 class _ReaderChapterCache {
+  final String layoutKey;
   final String text;
   final List<PageSlice> pages;
   final int basePageIndex;
@@ -104,6 +106,7 @@ class _ReaderChapterCache {
   final int lastPageIndex;
 
   const _ReaderChapterCache({
+    required this.layoutKey,
     required this.text,
     required this.pages,
     required this.basePageIndex,
@@ -132,6 +135,8 @@ class _PendingRestoreFeedback {
 class _ReaderPageState extends ConsumerState<ReaderPage> {
   static const _rss = RssSourceService();
   static const _sourceAdapter = SourceAdapterService();
+  static const _maxCachedChapterUnits = 256 * 1024;
+  static const _seekWindowPages = 96;
 
   rs.BookshelfEntry? _book;
   List<_ReaderChapter> _chapters = const [];
@@ -159,12 +164,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   double _loadingProgress = 0.02;
   String _loadingDetail = '';
   bool _openingComplete = false;
+  String? _unavailableFontFamily;
+  int _paginationRevision = 0;
+  String? _pageLayoutKey;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_load());
+      if (mounted) unawaited(_load());
     });
   }
 
@@ -178,24 +186,19 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
 
   Future<void> _load() async {
     try {
+      final settings = ref.read(settingsProvider);
       try {
-        final settings = ref.read(settingsProvider);
         await ReaderFonts.prepare(
           ref.read(sharedPreferencesProvider),
           settings.readerFontFamily,
         );
       } catch (_) {
-        await ref
-            .read(settingsProvider.notifier)
-            .update(
-              (previous) => previous.copyWith(
-                readerFont: ReaderFontPreset.notoSerif,
-                readerFontFamily: 'Noto Serif SC',
-              ),
-            );
+        _unavailableFontFamily = settings.readerFontFamily;
       }
+      if (!mounted) return;
       _updateLoadingProgress(0.06, detail: widget.initialBook?.title ?? '');
       await ref.read(bookshelfProvider.notifier).refresh();
+      if (!mounted) return;
       final entries = ref.read(bookshelfProvider).value ?? const [];
       final book = _resolveBook(entries);
       if (book == null) {
@@ -245,6 +248,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
 
   Future<void> _loadLocalBook(rs.BookshelfEntry book) async {
     final syncedBook = await _refreshLocalBookIfNeeded(book);
+    if (!mounted) return;
     final decodedMeta = decodeBookMetaRecord(syncedBook.bookMetaJson);
     book_file.BookMeta? meta = decodedMeta?.meta;
     final forceTxtReindex =
@@ -293,7 +297,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     rs.BookshelfEntry book,
   ) async {
     final refreshed = await local_books.refreshLocalBookEntry(book);
-    if (refreshed == null) return book;
+    if (refreshed == null || !mounted) return book;
     await ref.read(bookshelfProvider.notifier).upsert(refreshed);
     return refreshed;
   }
@@ -372,6 +376,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   }) async {
     final signature =
         preferredSignature ?? decodeBookSourceSignature(book.bookMetaJson);
+    if (!mounted) return signature;
     final encoded = encodeBookMeta(
       meta,
       sourceSizeBytes: signature.sizeBytes,
@@ -440,8 +445,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     final book = _book;
     if (book == null) return;
     _rememberChapterCache(_chapterIndex);
-    final richBook = _isRichBook(book);
-    final cached = richBook ? null : _chapterCache[index];
+    _paginationRevision++;
+    _flushPendingProgress();
+    final cached = _isRichBook(book) ? null : _chapterCache[index];
     final targetPageIndex = _resolveRequestedPageIndex(
       initialPageIndex,
       cached,
@@ -456,6 +462,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       _hasMorePages = false;
       _mediaContent = null;
       _richChapter = false;
+      _chapterText = '';
     });
     _updateLoadingProgress(
       _openingComplete ? 0.16 : 0.48,
@@ -463,13 +470,18 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     );
     if (cached != null) {
       _chapterText = cached.text;
-      _pageSlices = [...cached.pages];
-      _pageBaseIndex = cached.basePageIndex;
-      _nextOffset = cached.nextOffset;
-      _hasMorePages = cached.hasMore;
+      final reuse =
+          cached.layoutKey ==
+          _buildLayoutSpec(ref.read(settingsProvider)).cacheKey;
+      if (reuse) {
+        _pageSlices = cached.pages;
+        _pageBaseIndex = cached.basePageIndex;
+        _nextOffset = cached.nextOffset;
+        _hasMorePages = cached.hasMore;
+      }
       await _repaginate(
         targetPageIndex: targetPageIndex,
-        repaginatingExisting: true,
+        repaginatingExisting: reuse,
       );
       return;
     }
@@ -491,7 +503,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
         MediaChapterContent.decode(content) ??
         _mediaFromSourceType(book, content);
     if (_isComicBook(book) || media != null) {
-      _chapterText = content;
       _mediaContent = media ?? MediaChapterContent(images: [content]);
       _finishRichChapter();
       return;
@@ -532,11 +543,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     final urls = RegExp(r'https?://[^\s<>"]+', caseSensitive: false)
         .allMatches(content)
         .map((match) => match.group(0)!)
+        .where((value) => (Uri.tryParse(value)?.host ?? '').isNotEmpty)
         .toList(growable: false);
     if (source.bookSourceType == 1) {
-      return MediaChapterContent(audioUrl: urls.firstOrNull ?? content.trim());
+      if (urls.isNotEmpty) return MediaChapterContent(audioUrl: urls.first);
+    } else if (urls.isNotEmpty) {
+      return MediaChapterContent(images: urls);
     }
-    return MediaChapterContent(images: urls.isEmpty ? [content.trim()] : urls);
+    throw const FormatException('书源规则未解析出可访问的在线媒体地址');
   }
 
   Future<String> _chapterContent(
@@ -624,19 +638,24 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     bool repaginatingExisting = false,
   }) async {
     final settings = ref.read(settingsProvider);
+    final revision = ++_paginationRevision;
+    _pageLayoutKey = _buildLayoutSpec(settings).cacheKey;
     if (!repaginatingExisting) {
       _pageSlices = const [];
       _pageBaseIndex = 0;
       _nextOffset = 0;
       _hasMorePages = _chapterText.isNotEmpty;
       await _restorePersistedPageCache(
-        settings,
+        layoutKey: _pageLayoutKey!,
         targetPageIndex: targetPageIndex,
+        revision: revision,
       );
     }
+    if (!mounted || revision != _paginationRevision) return;
     await _ensurePagesFor(
       targetPageIndex,
       settings: settings,
+      revision: revision,
       onProgress: (ratio) {
         final start = _openingComplete ? 0.34 : 0.6;
         final span = _openingComplete ? 0.58 : 0.36;
@@ -646,7 +665,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
         );
       },
     );
-    if (!mounted) return;
+    if (!mounted || revision != _paginationRevision) return;
     final bounded = _pageSlices.isEmpty
         ? 0
         : (targetPageIndex - _pageBaseIndex)
@@ -659,6 +678,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       _openingComplete = true;
     });
     _rememberChapterCache(_chapterIndex);
+    _scheduleSave();
     unawaited(_persistCurrentPageCache());
     unawaited(_prefetchAround(_chapterIndex));
     unawaited(_prebindNativeNeighborPages(bounded));
@@ -668,27 +688,35 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   Future<void> _ensurePagesFor(
     int targetPageIndex, {
     ValueChanged<double>? onProgress,
-    AppSettings? settings,
+    required AppSettings settings,
+    required int revision,
   }) async {
     if (_chapterText.isEmpty) return;
     final budget = _budget();
-    final AppSettings effectiveSettings =
-        settings ?? ref.read(settingsProvider);
     final required = (targetPageIndex + budget.preloadTrigger + 1).clamp(
       budget.initialPages,
       1 << 20,
     );
-    while (_pageBaseIndex + _pageSlices.length < required && _hasMorePages) {
+    while (mounted &&
+        revision == _paginationRevision &&
+        _pageBaseIndex + _pageSlices.length < required &&
+        _hasMorePages) {
       final window = await _paginateWindow(
         _chapterText,
-        settings: effectiveSettings,
+        settings: settings,
         startOffset: _nextOffset,
         maxPages: (required - (_pageBaseIndex + _pageSlices.length)).clamp(
           1,
           6,
         ),
       );
+      if (!mounted || revision != _paginationRevision) return;
       _pageSlices = [..._pageSlices, ...window.pages];
+      if (_pageSlices.length > _seekWindowPages) {
+        final discard = _pageSlices.length - _seekWindowPages;
+        _pageSlices = _pageSlices.sublist(discard);
+        _pageBaseIndex += discard;
+      }
       _nextOffset = window.nextOffset;
       _hasMorePages = window.hasMore;
       onProgress?.call(
@@ -707,6 +735,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
 
   Future<bool> _appendMorePages() async {
     if (_loadingMore || !_hasMorePages || _chapterText.isEmpty) return false;
+    final revision = _paginationRevision;
     _loadingMore = true;
     try {
       final budget = _budget();
@@ -717,7 +746,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
         startOffset: _nextOffset,
         maxPages: budget.appendPages,
       );
-      if (!mounted) return false;
+      if (!mounted || revision != _paginationRevision) return false;
       setState(() {
         _pageSlices = [..._pageSlices, ...window.pages];
         _nextOffset = window.nextOffset;
@@ -760,6 +789,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       style: _readerTextStyle(context, settings),
       maxWidth: spec.maxWidth,
       maxHeight: spec.maxHeight,
+      textDirection: spec.textDirection,
+      textScaler: MediaQuery.textScalerOf(context),
+      locale: Localizations.maybeLocaleOf(context),
     );
   }
 
@@ -780,11 +812,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       maxHeight: (size.height - padding * 2 - safePadding.vertical - 32)
           .clamp(240.0, double.infinity)
           .toDouble(),
-      fontSize: style.fontSize ?? settings.fontScale.value,
+      fontSize: MediaQuery.textScalerOf(
+        context,
+      ).scale(style.fontSize ?? settings.fontScale.value),
       lineHeight: style.height ?? settings.lineHeight,
-      fontFamilyKey: settings.readerFontFamily,
+      fontFamilyKey:
+          '${style.fontFamily ?? systemReaderFont}/${Localizations.maybeLocaleOf(context)}',
       textColor: style.color ?? colorScheme.onSurface,
       backgroundColor: colorScheme.surface,
+      textDirection: Directionality.of(context),
     );
   }
 
@@ -821,24 +857,41 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
         height: settings.lineHeight,
       ),
       settings.readerFont,
-      fontFamily: settings.readerFontFamily,
+      fontFamily: settings.readerFontFamily == _unavailableFontFamily
+          ? systemReaderFont
+          : settings.readerFontFamily,
     );
   }
 
   void _scheduleSave() {
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 800), () async {
-      final book = _book;
-      if (book == null) return;
+    _saveTimer = Timer(
+      const Duration(milliseconds: 800),
+      () => unawaited(_persistProgress()),
+    );
+  }
+
+  void _flushPendingProgress() {
+    if (_saveTimer?.isActive != true) return;
+    _saveTimer!.cancel();
+    unawaited(_persistProgress());
+  }
+
+  Future<void> _persistProgress() async {
+    final book = _book;
+    if (!mounted || book == null) return;
+    final chapterIndex = _chapterIndex;
+    final absolutePage = _absolutePageIndex();
+    try {
       await ref
           .read(bookshelfProvider.notifier)
-          .updateProgress(
-            book.id,
-            _chapterIndex,
-            BigInt.from(_absolutePageIndex()),
-          );
-      await _persistCurrentPageCache();
-    });
+          .updateProgress(book.id, chapterIndex, BigInt.from(absolutePage));
+      if (mounted && !_loadingChapter && _chapterIndex == chapterIndex) {
+        await _persistCurrentPageCache();
+      }
+    } catch (_) {
+      debugPrint('Velora: reading progress could not be saved.');
+    }
   }
 
   void _onPageChanged(int page) {
@@ -853,12 +906,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   }
 
   Future<void> _gotoChapter(int index, {int initialPageIndex = 0}) async {
-    if (index < 0 || index >= _chapters.length) return;
+    if (_loadingChapter || index < 0 || index >= _chapters.length) return;
     _cancelOnlineRequests();
     try {
       await _loadChapter(index, initialPageIndex: initialPageIndex);
-    } on SourceRequestFailure catch (error) {
-      if (!error.isCancelled) rethrow;
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loadingChapter = false;
+        _error = '$error';
+      });
     }
   }
 
@@ -908,7 +965,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     if (_richChapter) return;
     final book = _book;
     if (book != null && _isRichBook(book)) return;
-    if (_chapterText.isEmpty ||
+    final layoutKey = _pageLayoutKey;
+    if (layoutKey == null ||
+        _chapterText.length > _maxCachedChapterUnits ||
+        _chapterText.isEmpty ||
         _pageSlices.isEmpty ||
         chapterIndex < 0 ||
         chapterIndex >= _chapters.length) {
@@ -916,6 +976,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     }
     _chapterCache.remove(chapterIndex);
     _chapterCache[chapterIndex] = _ReaderChapterCache(
+      layoutKey: layoutKey,
       text: _chapterText,
       pages: List<PageSlice>.unmodifiable(_pageSlices),
       basePageIndex: _pageBaseIndex,
@@ -945,11 +1006,23 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     _prefetchingChapters.add(index);
     try {
       final chapter = _chapters[index];
+      if (chapter.end - chapter.start > BigInt.from(_maxCachedChapterUnits)) {
+        return;
+      }
       final content = await _chapterContent(book, chapter);
-      if (!mounted || index == _chapterIndex) return;
+      if (!mounted ||
+          index == _chapterIndex ||
+          content.length > _maxCachedChapterUnits) {
+        return;
+      }
+      if (content.startsWith(mediaChapterPrefix) ||
+          _mediaFromSourceType(book, content) != null) {
+        return;
+      }
       final text = '${chapter.title}\n\n$content';
       final budget = _budget();
       final settings = ref.read(settingsProvider);
+      final layoutKey = _buildLayoutSpec(settings).cacheKey;
       final window = await _paginateWindow(
         text,
         settings: settings,
@@ -959,6 +1032,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       if (!mounted || index == _chapterIndex || window.pages.isEmpty) return;
       _chapterCache.remove(index);
       _chapterCache[index] = _ReaderChapterCache(
+        layoutKey: layoutKey,
         text: text,
         pages: List<PageSlice>.unmodifiable(window.pages),
         basePageIndex: 0,
@@ -970,6 +1044,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
         _chapterCache.remove(_chapterCache.keys.first);
       }
       await _persistPageCacheFor(
+        layoutKey: layoutKey,
         chapterIndex: index,
         chapterText: text,
         basePageIndex: 0,
@@ -986,8 +1061,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
 
   Future<void> _handleReachEnd() async {
     if (_hasMorePages) {
+      final revision = _paginationRevision;
       final appended = await _appendMorePages();
-      if (appended && mounted) {
+      if (!appended || !mounted) return;
+      await SchedulerBinding.instance.endOfFrame;
+      if (mounted && revision == _paginationRevision) {
         _viewKey.currentState?.next();
       }
       return;
@@ -1016,8 +1094,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   }
 
   Future<void> _restoreWindowAround(int targetPageIndex) async {
-    if (_chapterText.isEmpty) return;
+    if (_chapterText.isEmpty || _loadingMore) return;
+    final revision = ++_paginationRevision;
     final settings = ref.read(settingsProvider);
+    final layoutKey = _buildLayoutSpec(settings).cacheKey;
     _rememberChapterCache(_chapterIndex);
     setState(() {
       _loadingMore = true;
@@ -1025,14 +1105,23 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       _pageBaseIndex = 0;
       _nextOffset = 0;
       _hasMorePages = _chapterText.isNotEmpty;
+      _pageLayoutKey = layoutKey;
     });
     try {
       await _restorePersistedPageCache(
-        settings,
+        layoutKey: layoutKey,
         targetPageIndex: targetPageIndex,
+        revision: revision,
       );
-      await _ensurePagesFor(targetPageIndex, settings: settings);
-      if (!mounted || _pageSlices.isEmpty) return;
+      if (!mounted || revision != _paginationRevision) return;
+      await _ensurePagesFor(
+        targetPageIndex,
+        settings: settings,
+        revision: revision,
+      );
+      if (!mounted || revision != _paginationRevision || _pageSlices.isEmpty) {
+        return;
+      }
       final bounded = (targetPageIndex - _pageBaseIndex)
           .clamp(0, _pageSlices.length - 1)
           .toInt();
@@ -1081,6 +1170,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     final currentId = '$book.id::$_chapterIndex::$currentAbsolutePageIndex';
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: M3Motion.overlayStyle(context),
       isScrollControlled: true,
       builder: (context) => StatefulBuilder(
         builder: (context, setModalState) {
@@ -1119,8 +1209,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
                         },
                         icon: Icon(
                           hasCurrent
-                              ? Icons.bookmark_remove_outlined
-                              : Icons.bookmark_add_outlined,
+                              ? Symbols.bookmark_remove_rounded
+                              : Symbols.bookmark_add_rounded,
                         ),
                         label: Text(
                           hasCurrent
@@ -1159,7 +1249,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             trailing: IconButton(
-                              icon: const Icon(Icons.delete_outline),
+                              icon: const Icon(Symbols.delete_rounded),
                               onPressed: () async {
                                 bookmarks = await store.remove(
                                   bookmark.id,
@@ -1198,6 +1288,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     if (!context.mounted) return;
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: M3Motion.overlayStyle(context),
       isScrollControlled: true,
       useSafeArea: true,
       builder: (context) => _ReaderDiagnosticsSheet(
@@ -1213,6 +1304,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   void _showToc(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: M3Motion.overlayStyle(context),
       isScrollControlled: true,
       builder: (context) => DraggableScrollableSheet(
         expand: false,
@@ -1230,8 +1322,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
               return ListTile(
                 leading: Icon(
                   index == _chapterIndex
-                      ? Icons.my_location
-                      : Icons.notes_outlined,
+                      ? Symbols.my_location_rounded
+                      : Symbols.notes_rounded,
                 ),
                 title: Text(
                   chapter.title,
@@ -1254,6 +1346,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   void _showReaderSettings(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: M3Motion.overlayStyle(context),
       isScrollControlled: true,
       useSafeArea: true,
       builder: (context) => Consumer(
@@ -1265,8 +1358,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
           var previewFontSize = settings.fontScale.value;
           var previewLineHeight = settings.lineHeight;
           return AnimatedPadding(
-            duration: M3Motion.short4,
-            curve: Curves.easeOutCubic,
+            duration: M3Motion.duration(context, M3Motion.short4),
+            curve: M3Motion.emphasized,
             padding: EdgeInsets.only(bottom: mediaQuery.viewInsets.bottom),
             child: ConstrainedBox(
               constraints: BoxConstraints(
@@ -1297,22 +1390,38 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
                         children: ReaderFontPreset.values
                             .map(
                               (preset) => ChoiceChip(
-                                label: Text(
-                                  _fontLabel(preset),
-                                  style: AppTheme.readingTextStyle(
-                                    Theme.of(context).textTheme.titleSmall ??
-                                        const TextStyle(fontSize: 14),
-                                    preset,
-                                  ),
-                                ),
+                                label: Text(_fontLabel(preset)),
                                 selected:
                                     settings.readerFontFamily ==
                                     _fontLabel(preset),
-                                onSelected: (_) {
-                                  notifier.update(
+                                onSelected: (_) async {
+                                  final family = _fontLabel(preset);
+                                  final messenger = ScaffoldMessenger.of(
+                                    context,
+                                  );
+                                  try {
+                                    await ReaderFonts.prepare(
+                                      ref.read(sharedPreferencesProvider),
+                                      family,
+                                    );
+                                  } catch (_) {
+                                    if (messenger.mounted) {
+                                      messenger.showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            '字体加载失败 / Font unavailable',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    return;
+                                  }
+                                  if (!mounted || !context.mounted) return;
+                                  _unavailableFontFamily = null;
+                                  await notifier.update(
                                     (previous) => previous.copyWith(
                                       readerFont: preset,
-                                      readerFontFamily: _fontLabel(preset),
+                                      readerFontFamily: family,
                                     ),
                                   );
                                   unawaited(_refreshReaderLayout());
@@ -1329,10 +1438,13 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
                             Navigator.pop(context);
                             await showReaderFontPicker(
                               this.context,
-                              onChanged: _refreshReaderLayout,
+                              onChanged: () {
+                                _unavailableFontFamily = null;
+                                return _refreshReaderLayout();
+                              },
                             );
                           },
-                          icon: const Icon(Icons.manage_search),
+                          icon: const Icon(Symbols.manage_search_rounded),
                           label: const Text(
                             '全部 Google Fonts / 导入本地字体',
                             overflow: TextOverflow.ellipsis,
@@ -1433,7 +1545,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       if (mounted) setState(() {});
       return;
     }
-    await _repaginate(targetPageIndex: _pageIndex);
+    if (!_loadingChapter) {
+      final target = _absolutePageIndex();
+      setState(() => _loadingChapter = true);
+      await _repaginate(targetPageIndex: target);
+    }
   }
 
   String _effectLabel(BuildContext context, PageTurnEffect effect) {
@@ -1600,6 +1716,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   }
 
   void _leaveReader() {
+    _flushPendingProgress();
     if (Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
     } else {
@@ -1611,8 +1728,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
     final colorScheme = Theme.of(context).colorScheme;
-    final layoutSpec = _buildLayoutSpec(settings);
-    final readerTextStyle = _readerTextStyle(context, settings);
 
     if (_error != null) {
       return PopScope(
@@ -1623,7 +1738,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
         child: Scaffold(
           appBar: AppBar(
             leading: IconButton(
-              icon: const Icon(Icons.arrow_back),
+              icon: const Icon(Symbols.arrow_back_rounded),
               onPressed: _leaveReader,
             ),
           ),
@@ -1637,7 +1752,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: _leaveReader,
-                    icon: const Icon(Icons.arrow_back),
+                    icon: const Icon(Symbols.arrow_back_rounded),
                     label: Text(AppLocalizations.of(context).backToBookshelf),
                   ),
                 ],
@@ -1672,6 +1787,18 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       );
     }
 
+    final layoutSpec = _buildLayoutSpec(settings);
+    final readerTextStyle = _readerTextStyle(context, settings);
+    if (!_richChapter && _pageLayoutKey != layoutSpec.cacheKey) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !_loadingChapter &&
+            _pageLayoutKey !=
+                _buildLayoutSpec(ref.read(settingsProvider)).cacheKey) {
+          unawaited(_refreshReaderLayout());
+        }
+      });
+    }
     final effect = switch (settings.pageTurnEffect) {
       PageTurnEffect.slide => PageTurnEffectType.slide,
       PageTurnEffect.cover => PageTurnEffectType.cover,
@@ -1758,6 +1885,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     return PopScope(
       canPop: Navigator.of(context).canPop(),
       onPopInvokedWithResult: (didPop, _) {
+        _flushPendingProgress();
         if (!didPop) context.go('/bookshelf');
       },
       child: Scaffold(
@@ -1765,10 +1893,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
         body: Stack(
           children: [
             KeyedSubtree(key: AppKeys.readerViewport, child: reader),
-            AnimatedSwitcher(
-              duration: M3Motion.medium2,
-              switchInCurve: M3Motion.emphasizedDecelerate,
-              switchOutCurve: M3Motion.emphasizedAccelerate,
+            FluidSwitcher(
               child: _showOverlay
                   ? _ReaderOverlay(
                       key: AppKeys.readerOverlay,
@@ -1887,19 +2012,24 @@ class _ReaderPageView extends StatelessWidget {
 }
 
 extension on _ReaderPageState {
-  Future<void> _restorePersistedPageCache(
-    AppSettings settings, {
+  Future<void> _restorePersistedPageCache({
+    required String layoutKey,
     required int targetPageIndex,
+    required int revision,
   }) async {
     final store = _pageCacheStore;
     if (store == null || _chapterText.isEmpty) return;
-    final persisted = await store.readChapter(
-      layoutKey: _buildLayoutSpec(settings).cacheKey,
-      chapterIndex: _chapterIndex,
-      targetPageIndex: targetPageIndex,
-      text: _chapterText,
-    );
-    if (persisted == null) return;
+    final persisted = await store
+        .readChapter(
+          layoutKey: layoutKey,
+          chapterIndex: _chapterIndex,
+          targetPageIndex: targetPageIndex,
+          text: _chapterText,
+        )
+        .onError((_, _) => null);
+    if (!mounted || revision != _paginationRevision || persisted == null) {
+      return;
+    }
     final pages = persisted.materialize(_chapterText);
     if (pages.isEmpty) return;
     _pageSlices = pages;
@@ -1921,7 +2051,10 @@ extension on _ReaderPageState {
   }
 
   Future<void> _persistCurrentPageCache() {
+    final layoutKey = _pageLayoutKey;
+    if (layoutKey == null) return Future.value();
     return _persistPageCacheFor(
+      layoutKey: layoutKey,
       chapterIndex: _chapterIndex,
       chapterText: _chapterText,
       basePageIndex: _pageBaseIndex,
@@ -1933,6 +2066,7 @@ extension on _ReaderPageState {
   }
 
   Future<void> _persistPageCacheFor({
+    required String layoutKey,
     required int chapterIndex,
     required String chapterText,
     required int basePageIndex,
@@ -1945,7 +2079,6 @@ extension on _ReaderPageState {
     if (store == null || chapterText.isEmpty || pages.isEmpty || !mounted) {
       return;
     }
-    final layoutKey = _buildLayoutSpec(ref.read(settingsProvider)).cacheKey;
     final feedbacks = await _collectPersistFeedback(
       chapterIndex: chapterIndex,
       basePageIndex: basePageIndex,
@@ -2187,7 +2320,7 @@ class _ReaderOverlay extends StatelessWidget {
               child: Row(
                 children: [
                   IconButton(
-                    icon: const Icon(Icons.arrow_back),
+                    icon: const Icon(Symbols.arrow_back_rounded),
                     onPressed: onBack,
                   ),
                   Expanded(
@@ -2210,25 +2343,28 @@ class _ReaderOverlay extends StatelessWidget {
                   ),
                   if (onShowDiagnostics != null)
                     IconButton(
-                      icon: const Icon(Icons.analytics_outlined),
+                      icon: const Icon(Symbols.analytics_rounded),
                       onPressed: onShowDiagnostics,
                       tooltip: '阅读诊断',
                     ),
                   Builder(
                     builder: (shareContext) => IconButton(
                       key: AppKeys.readerOverlayShare,
-                      icon: const Icon(Icons.share_outlined),
+                      icon: const Icon(Symbols.share_rounded),
                       onPressed: () => onShare(shareContext),
                       tooltip: l10n.shareBook,
                     ),
                   ),
                   IconButton(
                     key: AppKeys.readerOverlaySettings,
-                    icon: const Icon(Icons.settings_outlined),
+                    icon: const Icon(Symbols.settings_rounded),
                     onPressed: onOpenAppSettings,
                     tooltip: l10n.settings,
                   ),
-                  IconButton(icon: const Icon(Icons.close), onPressed: onClose),
+                  IconButton(
+                    icon: const Icon(Symbols.close_rounded),
+                    onPressed: onClose,
+                  ),
                 ],
               ),
             ),
@@ -2281,21 +2417,21 @@ class _ReaderOverlay extends StatelessWidget {
                       children: [
                         _ReaderOverlayAction(
                           key: AppKeys.readerOverlayToc,
-                          icon: Icons.menu_book_outlined,
+                          icon: Symbols.menu_book_rounded,
                           label: l10n.tableOfContents,
                           onTap: onShowToc,
                         ),
                         _ReaderOverlayAction(
                           key: AppKeys.readerOverlayBookmarks,
-                          icon: Icons.bookmarks_outlined,
+                          icon: Symbols.bookmarks_rounded,
                           label: l10n.bookmarks,
                           onTap: onShowBookmarks,
                         ),
                         _ReaderOverlayAction(
                           key: AppKeys.readerOverlayNightMode,
                           icon: isNightMode
-                              ? Icons.dark_mode
-                              : Icons.dark_mode_outlined,
+                              ? Symbols.light_mode_rounded
+                              : Symbols.dark_mode_rounded,
                           label: l10n.nightMode,
                           tooltip: isNightMode
                               ? l10n.themeLight
@@ -2305,7 +2441,7 @@ class _ReaderOverlay extends StatelessWidget {
                         ),
                         _ReaderOverlayAction(
                           key: AppKeys.readerOverlayReaderSettings,
-                          icon: Icons.tune,
+                          icon: Symbols.tune_rounded,
                           label: l10n.settings,
                           tooltip: l10n.readerSettings,
                           onTap: onShowReaderSettings,
@@ -2577,7 +2713,7 @@ class _ReaderDiagnosticsRow extends StatelessWidget {
   }
 }
 
-class _ReaderLoadingScaffold extends StatefulWidget {
+class _ReaderLoadingScaffold extends StatelessWidget {
   final Object? heroTag;
   final String title;
   final String author;
@@ -2595,27 +2731,9 @@ class _ReaderLoadingScaffold extends StatefulWidget {
   });
 
   @override
-  State<_ReaderLoadingScaffold> createState() => _ReaderLoadingScaffoldState();
-}
-
-class _ReaderLoadingScaffoldState extends State<_ReaderLoadingScaffold>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: M3Motion.extraLong2,
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final progress = widget.progress.clamp(0.02, 1).toDouble();
-    final progressLabel = '${(progress * 100).round()}%';
+    final progress = this.progress.clamp(0.02, 1).toDouble();
     final preview = ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 240),
       child: AspectRatio(
@@ -2641,7 +2759,7 @@ class _ReaderLoadingScaffoldState extends State<_ReaderLoadingScaffold>
                     child: Padding(
                       padding: const EdgeInsets.all(20),
                       child: Text(
-                        widget.title.isEmpty ? 'Velora' : widget.title,
+                        title.isEmpty ? 'Velora' : title,
                         maxLines: 5,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
@@ -2661,14 +2779,14 @@ class _ReaderLoadingScaffoldState extends State<_ReaderLoadingScaffold>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      widget.title.isEmpty ? 'Velora' : widget.title,
+                      title.isEmpty ? 'Velora' : title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      widget.author.isEmpty ? widget.label : widget.author,
+                      author.isEmpty ? label : author,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -2688,132 +2806,70 @@ class _ReaderLoadingScaffoldState extends State<_ReaderLoadingScaffold>
       key: AppKeys.readerLoading,
       backgroundColor: colorScheme.surface,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
-          child: Column(
-            children: [
-              const Spacer(),
-              if (widget.heroTag != null && '${widget.heroTag}'.isNotEmpty)
-                Hero(
-                  tag: widget.heroTag!,
-                  createRectTween: (begin, end) =>
-                      MaterialRectCenterArcTween(begin: begin, end: end),
-                  child: preview,
-                )
-              else
-                preview,
-              const SizedBox(height: 28),
-              Text(widget.label, style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 8),
-              Text(
-                widget.detail.isEmpty ? widget.title : widget.detail,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 18),
-              TweenAnimationBuilder<double>(
-                tween: Tween(begin: 0, end: progress),
-                duration: M3Motion.short4,
-                curve: M3Motion.standardDecelerate,
-                builder: (context, value, child) => Column(
-                  children: [
-                    Row(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (heroTag != null &&
+                      !MediaQuery.disableAnimationsOf(context))
+                    Hero(
+                      tag: heroTag!,
+                      createRectTween: (begin, end) =>
+                          MaterialRectCenterArcTween(begin: begin, end: end),
+                      child: preview,
+                    )
+                  else
+                    preview,
+                  const SizedBox(height: 28),
+                  Text(label, style: Theme.of(context).textTheme.titleLarge),
+                  const SizedBox(height: 8),
+                  Text(
+                    detail.isEmpty ? title : detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0, end: progress),
+                    duration: M3Motion.duration(context, M3Motion.short4),
+                    curve: M3Motion.emphasizedDecelerate,
+                    builder: (context, value, child) => Column(
                       children: [
-                        Expanded(
-                          child: Text(
-                            widget.label,
-                            style: Theme.of(context).textTheme.labelLarge,
-                          ),
+                        Row(
+                          children: [
+                            const Spacer(),
+                            Text(
+                              '${(value * 100).round()}%',
+                              key: AppKeys.readerLoadingPercent,
+                              style: Theme.of(context).textTheme.labelLarge
+                                  ?.copyWith(color: colorScheme.primary),
+                            ),
+                          ],
                         ),
-                        Text(
-                          progressLabel,
-                          key: AppKeys.readerLoadingPercent,
-                          style: Theme.of(context).textTheme.labelLarge
-                              ?.copyWith(color: colorScheme.primary),
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            key: AppKeys.readerLoadingProgress,
+                            minHeight: 8,
+                            value: value,
+                          ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: LinearProgressIndicator(
-                        key: AppKeys.readerLoadingProgress,
-                        minHeight: 8,
-                        value: value,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 28),
-              Expanded(
-                flex: 2,
-                child: FadeTransition(
-                  opacity: Tween<double>(begin: 0.4, end: 1).animate(
-                    CurvedAnimation(parent: _pulse, curve: Curves.easeInOut),
                   ),
-                  child: Column(
-                    children: [
-                      _ReaderSkeletonLine(
-                        widthFactor: 1,
-                        color: colorScheme.surfaceContainerHigh,
-                      ),
-                      const SizedBox(height: 14),
-                      _ReaderSkeletonLine(
-                        widthFactor: 0.92,
-                        color: colorScheme.surfaceContainerHigh,
-                      ),
-                      const SizedBox(height: 14),
-                      _ReaderSkeletonLine(
-                        widthFactor: 0.98,
-                        color: colorScheme.surfaceContainerHigh,
-                      ),
-                      const SizedBox(height: 14),
-                      _ReaderSkeletonLine(
-                        widthFactor: 0.86,
-                        color: colorScheme.surfaceContainerHigh,
-                      ),
-                      const SizedBox(height: 14),
-                      _ReaderSkeletonLine(
-                        widthFactor: 0.94,
-                        color: colorScheme.surfaceContainerHigh,
-                      ),
-                      const SizedBox(height: 14),
-                      _ReaderSkeletonLine(
-                        widthFactor: 0.78,
-                        color: colorScheme.surfaceContainerHigh,
-                      ),
-                    ],
-                  ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _ReaderSkeletonLine extends StatelessWidget {
-  final double widthFactor;
-  final Color color;
-
-  const _ReaderSkeletonLine({required this.widthFactor, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return FractionallySizedBox(
-      widthFactor: widthFactor,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: const SizedBox(height: 20),
       ),
     );
   }

@@ -622,6 +622,20 @@ async fn fetch_for_source_async(
                 );
                 return Err(source_failure);
             }
+            Err(FetchOnceError::BodyTooLarge) => {
+                let source_failure = failure(FailureKind::HttpRejected, "书源响应超过 8 MiB", None);
+                record_transport_failure(
+                    &source_id,
+                    operation,
+                    &host,
+                    None,
+                    started.elapsed(),
+                    attempt,
+                    rule_version,
+                    &source_failure,
+                );
+                return Err(source_failure);
+            }
             Err(FetchOnceError::Request(error)) => {
                 let detail = if error.is_timeout() {
                     "书源请求超时"

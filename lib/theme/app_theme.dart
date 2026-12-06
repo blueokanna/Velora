@@ -1,7 +1,11 @@
 import 'package:dynamic_color/dynamic_color.dart';
-import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+
+import 'motion.dart';
+import 'material_symbols.dart';
 
 class VeloraPalette {
   VeloraPalette._();
@@ -22,47 +26,32 @@ enum ThemeFlavor { pantone, monet, amoled }
 
 enum ReaderFontPreset { notoSerif, notoSans, literata, merriweather, lora }
 
+const systemReaderFont = 'system';
+
+abstract final class M3Shape {
+  static const small = BorderRadius.all(Radius.circular(8));
+  static const medium = BorderRadius.all(Radius.circular(12));
+  static const large = BorderRadius.all(Radius.circular(16));
+  static const extraLarge = BorderRadius.all(Radius.circular(28));
+  static const full = StadiumBorder();
+
+  static const action = WidgetStateProperty<OutlinedBorder>.fromMap({
+    WidgetState.pressed: RoundedRectangleBorder(borderRadius: medium),
+    WidgetState.any: full,
+  });
+}
+
 class AppTheme {
   AppTheme._();
 
   static bool useGoogleFonts = true;
 
-  static const readerFontFallback = <String>[
-    'Noto Serif SC',
-    'Noto Sans SC',
-    'Noto Serif',
-    'Noto Serif JP',
-    'Noto Serif Devanagari',
-    'Noto Serif Thai',
-    'Noto Serif Bengali',
-    'Noto Serif Tamil',
-    'Noto Serif Telugu',
-    'Noto Serif Hebrew',
-    'Noto Naskh Arabic',
-  ];
-
   static TextTheme _textTheme(TextTheme base) {
-    final themed = useGoogleFonts
-        ? GoogleFonts.notoSerifScTextTheme(base)
-        : base.apply(fontFamily: 'Noto Serif SC');
-    TextStyle? withFallback(TextStyle? style, {double? height}) =>
-        style?.copyWith(fontFamilyFallback: readerFontFallback, height: height);
-    return themed.copyWith(
-      displayLarge: withFallback(themed.displayLarge),
-      displayMedium: withFallback(themed.displayMedium),
-      displaySmall: withFallback(themed.displaySmall),
-      headlineLarge: withFallback(themed.headlineLarge),
-      headlineMedium: withFallback(themed.headlineMedium, height: 1.25),
-      headlineSmall: withFallback(themed.headlineSmall),
-      titleLarge: withFallback(themed.titleLarge),
-      titleMedium: withFallback(themed.titleMedium),
-      titleSmall: withFallback(themed.titleSmall),
-      bodyLarge: withFallback(themed.bodyLarge, height: 1.6),
-      bodyMedium: withFallback(themed.bodyMedium, height: 1.55),
-      bodySmall: withFallback(themed.bodySmall, height: 1.5),
-      labelLarge: withFallback(themed.labelLarge),
-      labelMedium: withFallback(themed.labelMedium),
-      labelSmall: withFallback(themed.labelSmall),
+    return base.copyWith(
+      headlineMedium: base.headlineMedium?.copyWith(height: 1.25),
+      bodyLarge: base.bodyLarge?.copyWith(height: 1.6),
+      bodyMedium: base.bodyMedium?.copyWith(height: 1.55),
+      bodySmall: base.bodySmall?.copyWith(height: 1.5),
     );
   }
 
@@ -72,19 +61,14 @@ class AppTheme {
     String? fontFamily,
   }) {
     final requestedFamily = fontFamily?.trim() ?? '';
+    if (requestedFamily == systemReaderFont) return base;
     if (requestedFamily.startsWith('VeloraLocal_')) {
-      return base.copyWith(
-        fontFamily: requestedFamily,
-        fontFamilyFallback: readerFontFallback,
-      );
+      return base.copyWith(fontFamily: requestedFamily);
     }
     if (useGoogleFonts &&
         requestedFamily.isNotEmpty &&
         GoogleFonts.asMap().containsKey(requestedFamily)) {
-      return GoogleFonts.getFont(
-        requestedFamily,
-        textStyle: base,
-      ).copyWith(fontFamilyFallback: readerFontFallback);
+      return GoogleFonts.getFont(requestedFamily, textStyle: base);
     }
     final style = switch (preset) {
       ReaderFontPreset.notoSerif =>
@@ -108,7 +92,7 @@ class AppTheme {
             ? GoogleFonts.lora(textStyle: base)
             : base.copyWith(fontFamily: 'Lora'),
     };
-    return style.copyWith(fontFamilyFallback: readerFontFallback);
+    return style;
   }
 
   static ThemeData _build(ColorScheme scheme, {bool amoled = false}) {
@@ -128,8 +112,14 @@ class AppTheme {
       colorScheme: s,
       brightness: s.brightness,
       scaffoldBackgroundColor: s.surface,
+      iconTheme: IconThemeData(color: s.onSurfaceVariant, opticalSize: 24),
+      actionIconTheme: ActionIconThemeData(
+        backButtonIconBuilder: (_) => const Icon(Symbols.arrow_back_rounded),
+        closeButtonIconBuilder: (_) => const Icon(Symbols.close_rounded),
+      ),
+      visualDensity: VisualDensity.standard,
       textTheme: _textTheme(
-        Typography.material2021().black,
+        Typography.material2021(platform: defaultTargetPlatform).black,
       ).apply(bodyColor: s.onSurface, displayColor: s.onSurface),
       appBarTheme: AppBarTheme(
         backgroundColor: s.surface,
@@ -138,10 +128,27 @@ class AppTheme {
         scrolledUnderElevation: 3,
         surfaceTintColor: s.surfaceTint,
         centerTitle: false,
+        systemOverlayStyle: SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: s.brightness == Brightness.dark
+              ? Brightness.light
+              : Brightness.dark,
+          statusBarBrightness: s.brightness,
+          systemNavigationBarColor: Colors.transparent,
+        ),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: s.surfaceContainer,
         indicatorColor: s.secondaryContainer,
+        indicatorShape: M3Shape.full,
+        iconTheme: WidgetStateProperty.resolveWith(
+          (states) => IconThemeData(
+            color: states.contains(WidgetState.selected)
+                ? s.onSecondaryContainer
+                : s.onSurfaceVariant,
+            opticalSize: 24,
+          ),
+        ),
         labelTextStyle: WidgetStatePropertyAll(
           TextStyle(
             fontSize: 12,
@@ -155,6 +162,7 @@ class AppTheme {
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: s.surface,
         indicatorColor: s.secondaryContainer,
+        indicatorShape: M3Shape.full,
         selectedIconTheme: IconThemeData(color: s.onSecondaryContainer),
         unselectedIconTheme: IconThemeData(color: s.onSurfaceVariant),
         useIndicator: true,
@@ -163,38 +171,54 @@ class AppTheme {
         color: s.surfaceContainerLow,
         surfaceTintColor: s.surfaceTint,
         elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        shape: const RoundedRectangleBorder(borderRadius: M3Shape.large),
         clipBehavior: Clip.antiAlias,
       ),
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(0, 48),
-          shape: const StadiumBorder(),
+        style: const ButtonStyle(
+          minimumSize: WidgetStatePropertyAll(Size(0, 48)),
+          shape: M3Shape.action,
+          animationDuration: M3Motion.short3,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size(0, 48),
-          shape: const StadiumBorder(),
+        style: const ButtonStyle(
+          minimumSize: WidgetStatePropertyAll(Size(0, 48)),
+          shape: M3Shape.action,
+          animationDuration: M3Motion.short3,
         ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          minimumSize: const Size(0, 44),
-          shape: const StadiumBorder(),
+        style: const ButtonStyle(
+          minimumSize: WidgetStatePropertyAll(Size(0, 48)),
+          shape: M3Shape.action,
+          animationDuration: M3Motion.short3,
         ),
       ),
       iconButtonTheme: IconButtonThemeData(
-        style: IconButton.styleFrom(shape: const CircleBorder()),
+        style: const ButtonStyle(
+          shape: M3Shape.action,
+          animationDuration: M3Motion.short3,
+        ),
+      ),
+      floatingActionButtonTheme: const FloatingActionButtonThemeData(
+        shape: RoundedRectangleBorder(borderRadius: M3Shape.large),
       ),
       chipTheme: ChipThemeData(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: const RoundedRectangleBorder(borderRadius: M3Shape.small),
         side: BorderSide(color: s.outlineVariant),
       ),
       sliderTheme: SliderThemeData(
+        // Flutter selects its updated Material 3 geometry through this flag.
+        // ignore: deprecated_member_use
+        year2023: false,
         activeTrackColor: s.primary,
         thumbColor: s.primary,
         overlayColor: s.primary.withValues(alpha: 0.12),
+      ),
+      progressIndicatorTheme: const ProgressIndicatorThemeData(
+        // ignore: deprecated_member_use
+        year2023: false,
       ),
       dividerTheme: DividerThemeData(
         color: s.outlineVariant,
@@ -205,12 +229,12 @@ class AppTheme {
         backgroundColor: s.inverseSurface,
         contentTextStyle: TextStyle(color: s.onInverseSurface),
         behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: const RoundedRectangleBorder(borderRadius: M3Shape.medium),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: s.surfaceContainerHigh,
         surfaceTintColor: s.surfaceTint,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        shape: const RoundedRectangleBorder(borderRadius: M3Shape.extraLarge),
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: s.surfaceContainerLow,
@@ -219,18 +243,6 @@ class AppTheme {
           borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
         showDragHandle: true,
-      ),
-      pageTransitionsTheme: const PageTransitionsTheme(
-        builders: {
-          TargetPlatform.android: ZoomPageTransitionsBuilder(
-            allowEnterRouteSnapshotting: false,
-          ),
-          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.macOS: ZoomPageTransitionsBuilder(),
-          TargetPlatform.windows: ZoomPageTransitionsBuilder(),
-          TargetPlatform.linux: ZoomPageTransitionsBuilder(),
-          TargetPlatform.fuchsia: ZoomPageTransitionsBuilder(),
-        },
       ),
     );
   }
@@ -248,8 +260,6 @@ class AppTheme {
             ColorScheme.fromSeed(
               seedColor: VeloraPalette.seed,
               brightness: Brightness.light,
-              secondary: VeloraPalette.seaGlass,
-              tertiary: VeloraPalette.powderedRose,
             ).copyWith(surface: VeloraPalette.cloudDancer)),
     };
     return _build(scheme);
@@ -272,8 +282,6 @@ class AppTheme {
             ColorScheme.fromSeed(
               seedColor: VeloraPalette.seed,
               brightness: Brightness.dark,
-              secondary: VeloraPalette.seaGlass,
-              tertiary: VeloraPalette.powderedRose,
             ),
       ThemeFlavor.amoled =>
         dynamicScheme?.harmonized() ??

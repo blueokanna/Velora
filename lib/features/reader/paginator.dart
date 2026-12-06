@@ -25,12 +25,16 @@ class TextPaginator {
   final double maxWidth;
   final double maxHeight;
   final TextDirection textDirection;
+  final TextScaler textScaler;
+  final Locale? locale;
 
   TextPaginator({
     required this.style,
     required this.maxWidth,
     required this.maxHeight,
     this.textDirection = TextDirection.ltr,
+    this.textScaler = TextScaler.noScaling,
+    this.locale,
   });
 
   List<String> paginate(String text) {
@@ -52,6 +56,8 @@ class TextPaginator {
     final pages = <PageSlice>[];
     final tp = TextPainter(
       textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
       strutStyle: StrutStyle.fromTextStyle(style, forceStrutHeight: true),
       textHeightBehavior: const TextHeightBehavior(
         applyHeightToFirstAscent: true,
@@ -59,10 +65,14 @@ class TextPaginator {
       ),
     );
     var start = startOffset.clamp(0, text.length);
-    while (start < text.length && pages.length < maxPages) {
-      final page = _nextPage(text, start, tp);
-      pages.add(page);
-      start = page.end;
+    try {
+      while (start < text.length && pages.length < maxPages) {
+        final page = _nextPage(text, start, tp);
+        pages.add(page);
+        start = page.end;
+      }
+    } finally {
+      tp.dispose();
     }
     return PageSliceWindow(
       pages: pages,
@@ -134,7 +144,17 @@ class TextPaginator {
         }
       }
     }
-    final end = start + cut;
+    var end = start + cut;
+    if (end < text.length) {
+      final next = text.codeUnitAt(end);
+      final previous = text.codeUnitAt(end - 1);
+      if (previous >= 0xd800 &&
+          previous <= 0xdbff &&
+          next >= 0xdc00 &&
+          next <= 0xdfff) {
+        end += cut == 1 ? 1 : -1;
+      }
+    }
     return PageSlice(start: start, end: end, text: text.substring(start, end));
   }
 
@@ -149,7 +169,10 @@ class TextPaginator {
   }
 
   int _estimatedCharsPerPage() {
-    final fontSize = (style.fontSize ?? 18).clamp(10.0, 40.0).toDouble();
+    final fontSize = textScaler
+        .scale(style.fontSize ?? 18)
+        .clamp(10.0, 80.0)
+        .toDouble();
     final height = (style.height ?? 1.5).clamp(1.0, 3.0).toDouble();
     final charsPerLine = (maxWidth / (fontSize * 0.56))
         .floor()

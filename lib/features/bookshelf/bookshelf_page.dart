@@ -16,6 +16,7 @@ import '../../src/rust/api/book_file.dart' as book_file;
 import '../../src/rust/api/storage.dart' as rs;
 import '../../state/bookshelf.dart';
 import '../../state/sources.dart';
+import '../../theme/material_symbols.dart';
 import '../../theme/motion.dart';
 import '../../widgets/responsive.dart';
 import '../reader/book_meta_codec.dart';
@@ -335,6 +336,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
     final sharePositionOrigin = _sharePositionOrigin(originContext);
     final action = await showModalBottomSheet<_BookAction>(
       context: context,
+      sheetAnimationStyle: M3Motion.overlayStyle(context),
       showDragHandle: true,
       builder: (sheetContext) {
         return SafeArea(
@@ -342,26 +344,26 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
-                leading: const Icon(Icons.info_outline),
+                leading: const Icon(Symbols.info_rounded),
                 title: Text(l10n.bookDetails),
                 onTap: () => Navigator.pop(sheetContext, _BookAction.details),
               ),
               if (isManagedOfflineBook(book))
                 ListTile(
-                  leading: const Icon(Icons.photo_outlined),
+                  leading: const Icon(Symbols.photo_rounded),
                   title: Text(l10n.setCoverUrl),
                   onTap: () =>
                       Navigator.pop(sheetContext, _BookAction.setCoverUrl),
                 ),
               if (isManagedOfflineBook(book))
                 ListTile(
-                  leading: const Icon(Icons.image_outlined),
+                  leading: const Icon(Symbols.image_rounded),
                   title: Text(l10n.setCoverImage),
                   onTap: () =>
                       Navigator.pop(sheetContext, _BookAction.setCoverImage),
                 ),
               ListTile(
-                leading: const Icon(Icons.share_outlined),
+                leading: const Icon(Symbols.share_rounded),
                 title: Text(l10n.shareBook),
                 onTap: () => Navigator.pop(sheetContext, _BookAction.share),
               ),
@@ -391,6 +393,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
     final meta = decodeBookMeta(book.bookMetaJson);
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: M3Motion.overlayStyle(context),
       showDragHandle: true,
       isScrollControlled: true,
       builder: (sheetContext) {
@@ -475,7 +478,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                           Navigator.pop(sheetContext);
                           await _shareBook(book, sharePositionOrigin);
                         },
-                        icon: const Icon(Icons.share_outlined),
+                        icon: const Icon(Symbols.share_rounded),
                         label: Text(l10n.shareBook),
                       ),
                       if (isManagedOfflineBook(book))
@@ -484,7 +487,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                             Navigator.pop(sheetContext);
                             await _editCoverUrl(book);
                           },
-                          icon: const Icon(Icons.photo_outlined),
+                          icon: const Icon(Symbols.photo_rounded),
                           label: Text(l10n.setCoverUrl),
                         ),
                       if (isManagedOfflineBook(book))
@@ -493,7 +496,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                             Navigator.pop(sheetContext);
                             await _pickCoverImage(book);
                           },
-                          icon: const Icon(Icons.image_outlined),
+                          icon: const Icon(Symbols.image_rounded),
                           label: Text(l10n.setCoverImage),
                         ),
                     ],
@@ -515,6 +518,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
     try {
       result = await showDialog<String>(
         context: context,
+        animationStyle: M3Motion.overlayStyle(context),
         builder: (dialogContext) {
           final l10n = AppLocalizations.of(dialogContext);
           String? errorText;
@@ -714,36 +718,29 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
   }
 
   List<String> _formatOptions(List<rs.BookshelfEntry> items) {
-    final options =
-        items
-            .map(
-              (book) => _formatLabel(
-                decodeBookMeta(book.bookMetaJson)?.format ?? book.kind,
-              ),
-            )
-            .toSet()
-            .toList(growable: false)
-          ..sort();
-    return options;
+    return items
+        .map((book) => _formatLabel(_shelfFormat(book)))
+        .toSet()
+        .toList()
+      ..sort();
   }
 
   List<rs.BookshelfEntry> _filterBooks(List<rs.BookshelfEntry> items) {
     final query = _searchQuery.trim().toLowerCase();
     return items
         .where((book) {
-          final meta = decodeBookMeta(book.bookMetaJson);
-          final haystack = <String>[
+          final format = _shelfFormat(book);
+          if (_formatFilter != null && _formatFilter != _formatLabel(format)) {
+            return false;
+          }
+          if (query.isEmpty) return true;
+          return <String>[
             book.title,
             book.author,
             book.kind,
             book.pathOrUrl,
-            if (meta != null) meta.format,
-          ].join('\n').toLowerCase();
-          final matchesQuery = query.isEmpty || haystack.contains(query);
-          final format = _formatLabel(meta?.format ?? book.kind);
-          final matchesFormat =
-              _formatFilter == null || _formatFilter == format;
-          return matchesQuery && matchesFormat;
+            format,
+          ].any((value) => value.toLowerCase().contains(query));
         })
         .toList(growable: false);
   }
@@ -753,9 +750,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
   ) {
     final grouped = <String, List<rs.BookshelfEntry>>{};
     for (final book in items) {
-      final label = _formatLabel(
-        decodeBookMeta(book.bookMetaJson)?.format ?? book.kind,
-      );
+      final label = _formatLabel(_shelfFormat(book));
       grouped.putIfAbsent(label, () => <rs.BookshelfEntry>[]).add(book);
     }
     return Map.fromEntries(
@@ -769,10 +764,10 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
     final l10n = AppLocalizations.of(context);
     final shelfAsync = ref.watch(bookshelfProvider);
     final allItems = shelfAsync.asData?.value ?? const <rs.BookshelfEntry>[];
-    final filteredForActions = _filterBooks(allItems);
     final size = windowSizeOf(context);
     final crossAxis = switch (size) {
-      WindowSizeClass.compact => 3,
+      WindowSizeClass.compact =>
+        MediaQuery.sizeOf(context).width >= 480 ? 3 : 2,
       WindowSizeClass.medium => 4,
       WindowSizeClass.expanded => 5,
       WindowSizeClass.large => 6,
@@ -791,8 +786,8 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
           if (_selectionMode)
             IconButton(
               tooltip: l10n.selectAll,
-              onPressed: () => _selectAll(filteredForActions),
-              icon: const Icon(Icons.select_all),
+              onPressed: () => _selectAll(_filterBooks(allItems)),
+              icon: const Icon(Symbols.select_all_rounded),
             ),
           if (_selectionMode)
             IconButton(
@@ -802,13 +797,13 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                   _selectedIds.clear();
                 });
               },
-              icon: const Icon(Icons.close),
+              icon: const Icon(Symbols.close_rounded),
             ),
           if (_selectionMode)
             IconButton(
               tooltip: l10n.deleteSelected,
               onPressed: _deleteSelected,
-              icon: const Icon(Icons.delete_outline),
+              icon: const Icon(Symbols.delete_rounded),
             ),
           if (!_selectionMode)
             IconButton(
@@ -820,7 +815,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                       height: 20,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.sync),
+                  : const Icon(Symbols.sync_rounded),
             ),
         ],
       ),
@@ -834,7 +829,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.add),
+                  : const Icon(Symbols.add_rounded),
               label: Text(l10n.importBook),
             ),
       body: shelfAsync.when(
@@ -857,12 +852,12 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                     hintText: l10n.searchHint,
-                    prefixIcon: const Icon(Icons.search),
+                    prefixIcon: const Icon(Symbols.search_rounded),
                     suffixIcon: _searchQuery.isEmpty
                         ? null
                         : IconButton(
                             onPressed: _searchController.clear,
-                            icon: const Icon(Icons.close),
+                            icon: const Icon(Symbols.close_rounded),
                           ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(18),
@@ -912,9 +907,7 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                 ),
               ),
               Expanded(
-                child: AnimatedSwitcher(
-                  duration: M3Motion.medium2,
-                  switchInCurve: M3Motion.emphasizedDecelerate,
+                child: FluidSwitcher(
                   child: filteredItems.isEmpty
                       ? Center(
                           child: Padding(
@@ -925,78 +918,67 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage>
                             ),
                           ),
                         )
-                      : ListView(
-                          key: ValueKey(
-                            '${filteredItems.length}_${_searchQuery}_${_formatFilter ?? 'all'}_${_selectedIds.length}',
-                          ),
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-                          children: grouped.entries
-                              .map((section) {
-                                final books = section.value;
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 18),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          bottom: 12,
-                                        ),
-                                        child: Text(
-                                          '${section.key} · ${books.length}',
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.titleMedium,
-                                        ),
-                                      ),
-                                      GridView.builder(
-                                        shrinkWrap: true,
-                                        physics:
-                                            const NeverScrollableScrollPhysics(),
-                                        gridDelegate:
-                                            SliverGridDelegateWithFixedCrossAxisCount(
-                                              crossAxisCount: crossAxis,
-                                              mainAxisSpacing: 16,
-                                              crossAxisSpacing: 16,
-                                              childAspectRatio: 0.58,
-                                            ),
-                                        itemCount: books.length,
-                                        itemBuilder: (context, index) {
-                                          final book = books[index];
-                                          return KeyedSubtree(
-                                            key:
-                                                section.key ==
-                                                        grouped.keys.first &&
-                                                    index == 0
-                                                ? AppKeys.bookshelfGrid
-                                                : null,
-                                            child: _BookCard(
-                                              book: book,
-                                              selected: _selectedIds.contains(
-                                                book.id,
-                                              ),
-                                              selectionMode: _selectionMode,
-                                              onTap: () => context.push(
-                                                '/reader?bookId=${Uri.encodeQueryComponent(book.id)}',
-                                                extra: book,
-                                              ),
-                                              onShowActions: (originContext) =>
-                                                  _showBookActions(
-                                                    book,
-                                                    originContext,
-                                                  ),
-                                              onToggleSelected: () =>
-                                                  _toggleSelection(book.id),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ],
+                      : CustomScrollView(
+                          key: AppKeys.bookshelfGrid,
+                          slivers: [
+                            for (final section in grouped.entries) ...[
+                              SliverPadding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  8,
+                                  16,
+                                  12,
+                                ),
+                                sliver: SliverToBoxAdapter(
+                                  child: Text(
+                                    '${section.key} · ${section.value.length}',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleMedium,
                                   ),
-                                );
-                              })
-                              .toList(growable: false),
+                                ),
+                              ),
+                              SliverPadding(
+                                key: ValueKey(section.key),
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  0,
+                                  16,
+                                  18,
+                                ),
+                                sliver: SliverGrid.builder(
+                                  gridDelegate:
+                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: crossAxis,
+                                        mainAxisSpacing: 16,
+                                        crossAxisSpacing: 16,
+                                        childAspectRatio: 0.58,
+                                      ),
+                                  itemCount: section.value.length,
+                                  itemBuilder: (context, index) {
+                                    final book = section.value[index];
+                                    return _BookCard(
+                                      key: ValueKey(book.id),
+                                      book: book,
+                                      selected: _selectedIds.contains(book.id),
+                                      selectionMode: _selectionMode,
+                                      onTap: () => context.push(
+                                        '/reader?bookId=${Uri.encodeQueryComponent(book.id)}',
+                                        extra: book,
+                                      ),
+                                      onShowActions: (originContext) =>
+                                          _showBookActions(book, originContext),
+                                      onToggleSelected: () =>
+                                          _toggleSelection(book.id),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                            const SliverToBoxAdapter(
+                              child: SizedBox(height: 78),
+                            ),
+                          ],
                         ),
                 ),
               ),
@@ -1017,6 +999,7 @@ class _BookCard extends StatelessWidget {
   final VoidCallback onToggleSelected;
 
   const _BookCard({
+    super.key,
     required this.book,
     required this.selected,
     required this.selectionMode,
@@ -1072,7 +1055,7 @@ class _BookCard extends StatelessWidget {
                                 splashRadius: 18,
                                 onPressed: () => onShowActions(menuContext),
                                 icon: Icon(
-                                  Icons.more_horiz,
+                                  Symbols.more_horiz_rounded,
                                   color: colorScheme.onSurfaceVariant,
                                 ),
                               ),
@@ -1093,8 +1076,8 @@ class _BookCard extends StatelessWidget {
                             padding: const EdgeInsets.all(4),
                             child: Icon(
                               selected
-                                  ? Icons.check_circle
-                                  : Icons.radio_button_unchecked,
+                                  ? Symbols.check_circle_rounded
+                                  : Symbols.radio_button_unchecked_rounded,
                               color: selected
                                   ? colorScheme.primary
                                   : colorScheme.onSurfaceVariant,
@@ -1127,7 +1110,10 @@ class _BookCard extends StatelessWidget {
                         ),
                       ),
                     const SizedBox(height: 8),
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -1149,10 +1135,11 @@ class _BookCard extends StatelessWidget {
                                 ),
                           ),
                         ),
-                        const Spacer(),
                         if (meta != null && meta.chapters.isNotEmpty)
                           Text(
                             '${(book.lastChapter + 1).clamp(1, meta.chapters.length)}/${meta.chapters.length}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(
                                   color: colorScheme.onSurfaceVariant,
@@ -1172,7 +1159,7 @@ class _BookCard extends StatelessWidget {
   }
 }
 
-class _BookCover extends StatelessWidget {
+class _BookCover extends StatefulWidget {
   final String? raw;
   final String title;
   final ColorScheme colorScheme;
@@ -1184,28 +1171,54 @@ class _BookCover extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  State<_BookCover> createState() => _BookCoverState();
+}
+
+class _BookCoverState extends State<_BookCover> {
+  late ImageProvider? _cover = _provider(widget.raw);
+
+  @override
+  void didUpdateWidget(covariant _BookCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.raw != widget.raw) _cover = _provider(widget.raw);
+  }
+
+  static ImageProvider? _provider(String? raw) {
     final value = raw?.trim() ?? '';
-    final fallback = _FallbackCover(title: title, colorScheme: colorScheme);
     if (value.startsWith('http://') || value.startsWith('https://')) {
-      return Image.network(
-        value,
+      return NetworkImage(value);
+    }
+    final bytes = _decodeCover(value);
+    return bytes == null ? null : MemoryImage(bytes);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fallback = _FallbackCover(
+      title: widget.title,
+      colorScheme: widget.colorScheme,
+    );
+    final cover = _cover;
+    if (cover == null) return fallback;
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) => Image(
+        image: ResizeImage(
+          cover,
+          width:
+              ((constraints.hasBoundedWidth ? constraints.maxWidth : 256) *
+                      ratio)
+                  .ceil()
+                  .clamp(1, 768),
+          height: 1024,
+          policy: ResizeImagePolicy.fit,
+        ),
         fit: BoxFit.cover,
         filterQuality: FilterQuality.medium,
         errorBuilder: (_, error, stackTrace) => fallback,
-        loadingBuilder: (context, child, progress) {
-          if (progress == null) return child;
-          return fallback;
-        },
-      );
-    }
-    final coverBytes = _decodeCover(value);
-    if (coverBytes == null) return fallback;
-    return Image.memory(
-      coverBytes,
-      fit: BoxFit.cover,
-      filterQuality: FilterQuality.medium,
-      errorBuilder: (_, error, stackTrace) => fallback,
+        frameBuilder: (_, child, frame, synchronous) =>
+            synchronous || frame != null ? child : fallback,
+      ),
     );
   }
 }
@@ -1257,7 +1270,7 @@ class _EmptyShelf extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.menu_book_outlined,
+              Symbols.menu_book_rounded,
               size: 96,
               color: Theme.of(context).colorScheme.primary,
             ),
@@ -1283,6 +1296,29 @@ String _formatLabel(String raw) {
   final normalized = raw.replaceAll('_uri', '').trim();
   if (normalized.isEmpty) return 'BOOK';
   return normalized.toUpperCase();
+}
+
+String _shelfFormat(rs.BookshelfEntry book) {
+  final kind = book.kind.replaceAll('_uri', '').trim().toLowerCase();
+  if (const {
+    'online',
+    'txt',
+    'epub',
+    'mobi',
+    'azw3',
+    'markdown',
+    'cbz',
+    'mp3',
+    'm4a',
+    'aac',
+    'ogg',
+    'opus',
+    'wav',
+    'flac',
+  }.contains(kind)) {
+    return kind;
+  }
+  return decodeBookMeta(book.bookMetaJson)?.format ?? kind;
 }
 
 String _manualCoverSeed(String? raw) {

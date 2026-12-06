@@ -9,8 +9,13 @@ void main() {
     VoidCallback? onReachStart,
     VoidCallback? onReachEnd,
     IndexedWidgetBuilder? pageBuilder,
+    bool reduceMotion = false,
   }) {
     return MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: reduceMotion),
+        child: child!,
+      ),
       home: Scaffold(
         body: SizedBox.expand(
           child: PageTurnView(
@@ -121,10 +126,13 @@ void main() {
     );
 
     expect(buildCount, 1);
+    final original = tester.element(find.text('Cached 1'));
 
     key.currentState!.debugPreview(PageTurnDirection.next, 0.18);
     await tester.pump();
     final firstPreviewBuildCount = buildCount;
+    final preview = tester.element(find.text('Cached 2'));
+    expect(tester.element(find.text('Cached 1')), same(original));
 
     key.currentState!.debugPreview(PageTurnDirection.next, 0.34);
     await tester.pump();
@@ -139,6 +147,20 @@ void main() {
 
     expect(key.currentState!.debugCurrentPage, 1);
     expect(find.text('Cached 2'), findsOneWidget);
+    expect(tester.element(find.text('Cached 2')), same(preview));
     expect(buildCount, firstPreviewBuildCount);
+  });
+
+  testWidgets('减少动态效果时立即提交翻页', (tester) async {
+    final key = GlobalKey<PageTurnViewState>();
+    await tester.pumpWidget(buildHarness(key: key, reduceMotion: true));
+
+    key.currentState!.next();
+    await tester.pump();
+
+    expect(key.currentState!.debugCurrentPage, 1);
+    expect(find.text('Page 1'), findsNothing);
+    expect(find.text('Page 2'), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 0);
   });
 }

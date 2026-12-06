@@ -9,7 +9,9 @@ plugins {
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
-if (keystorePropertiesFile.exists()) {
+val unsignedApks = providers.environmentVariable("VELORA_UNSIGNED_APKS").orNull == "1"
+val useLocalSigning = !unsignedApks && keystorePropertiesFile.isFile
+if (useLocalSigning) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
@@ -41,7 +43,7 @@ android {
     }
 
     signingConfigs {
-        if (keystorePropertiesFile.exists()) {
+        if (useLocalSigning) {
             create("release") {
                 storeFile = keystoreProperties.getProperty("storeFile")
                     ?.let(rootProject::file)
@@ -54,10 +56,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                unsignedApks -> null
+                useLocalSigning -> signingConfigs.getByName("release")
+                else -> signingConfigs.getByName("debug")
             }
         }
     }

@@ -6,6 +6,8 @@ import '../../app_keys.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/settings.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/material_symbols.dart';
+import '../../theme/motion.dart';
 import 'reader_font_picker.dart';
 
 class SettingsPage extends ConsumerWidget {
@@ -28,7 +30,7 @@ class SettingsPage extends ConsumerWidget {
             children: [
               _SectionHeader(text: l10n.appearance),
               _SettingsSwitchTile(
-                icon: Icons.color_lens_outlined,
+                icon: Symbols.palette_rounded,
                 title: l10n.useSystemMonet,
                 subtitle: l10n.useSystemMonetSub,
                 value: settings.useDynamicColor,
@@ -38,34 +40,34 @@ class SettingsPage extends ConsumerWidget {
               ),
               _SettingsTile(
                 key: AppKeys.settingsThemeModeTile,
-                icon: Icons.dark_mode_outlined,
+                icon: Symbols.dark_mode_rounded,
                 title: l10n.themeMode,
                 subtitle: _themeLabel(context, settings.themeMode),
                 onTap: () => _pickThemeMode(context, ref),
               ),
               _SettingsTile(
                 key: AppKeys.settingsThemeFlavorTile,
-                icon: Icons.palette_outlined,
+                icon: Symbols.palette_rounded,
                 title: l10n.themeFlavor,
                 subtitle: _flavorLabel(context, settings.flavor),
                 onTap: () => _pickThemeFlavor(context, ref),
               ),
               _SettingsTile(
                 key: AppKeys.settingsLanguageTile,
-                icon: Icons.language,
+                icon: Symbols.language_rounded,
                 title: l10n.languageSetting,
                 subtitle: _localeLabel(context, settings.locale),
                 onTap: () => _pickLocale(context, ref),
               ),
               _SettingsTile(
-                icon: Icons.font_download_outlined,
+                icon: Symbols.font_download_rounded,
                 title: '阅读字体 / Reading fonts',
                 subtitle: settings.readerFontFamily,
                 onTap: () => showReaderFontPicker(context),
               ),
               const SizedBox(height: 18),
               _SettingsTile(
-                icon: Icons.info_outline,
+                icon: Symbols.info_rounded,
                 title: '关于 Velora',
                 subtitle: 'Velora 1.0.0+1 · AGPL-3.0 · blueokanna',
                 onTap: () => _showVeloraAbout(context),
@@ -161,6 +163,7 @@ class SettingsPage extends ConsumerWidget {
   ) {
     return showDialog<T>(
       context: context,
+      animationStyle: M3Motion.overlayStyle(context),
       builder: (context) => SimpleDialog(
         title: Text(title),
         children: options.entries
@@ -171,7 +174,7 @@ class SettingsPage extends ConsumerWidget {
                 child: Row(
                   children: [
                     Expanded(child: Text(entry.value)),
-                    if (entry.key == current) const Icon(Icons.check),
+                    if (entry.key == current) const Icon(Symbols.check_rounded),
                   ],
                 ),
               ),
@@ -187,6 +190,7 @@ class SettingsPage extends ConsumerWidget {
     );
     await showDialog<void>(
       context: context,
+      animationStyle: M3Motion.overlayStyle(context),
       builder: (dialogContext) => AlertDialog(
         title: const Text('Velora'),
         content: ConstrainedBox(
@@ -235,7 +239,7 @@ class SettingsPage extends ConsumerWidget {
             onPressed: () async {
               await launchUrl(releaseUrl, mode: LaunchMode.externalApplication);
             },
-            icon: const Icon(Icons.open_in_new),
+            icon: const Icon(Symbols.open_in_new_rounded),
             label: const Text('检查更新'),
           ),
         ],
@@ -265,7 +269,7 @@ class _SettingsTile extends StatelessWidget {
       leading: Icon(icon),
       title: Text(title),
       subtitle: Text(subtitle),
-      trailing: const Icon(Icons.chevron_right),
+      trailing: const Icon(Symbols.chevron_right_rounded),
       onTap: onTap,
     );
   }

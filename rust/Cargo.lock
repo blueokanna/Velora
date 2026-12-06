@@ -1605,7 +1605,6 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
- "thiserror",
  "tokio",
  "tokio-util",
  "url",

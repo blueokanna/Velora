@@ -41,7 +41,7 @@ class AppSettings {
     this.locale = 'system',
     this.pageTurnEffect = PageTurnEffect.cover,
     this.readerFont = ReaderFontPreset.notoSerif,
-    this.readerFontFamily = 'Noto Serif SC',
+    this.readerFontFamily = systemReaderFont,
     this.fontScale = ReaderFontScale.normal,
     this.lineHeight = 1.7,
     this.pagePadding = 20,
@@ -89,7 +89,7 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
         .values[p.getInt('pageTurnEffect') ?? PageTurnEffect.cover.index],
     readerFont: ReaderFontPreset
         .values[p.getInt('readerFont') ?? ReaderFontPreset.notoSerif.index],
-    readerFontFamily: p.getString('readerFontFamily') ?? 'Noto Serif SC',
+    readerFontFamily: p.getString('readerFontFamily') ?? systemReaderFont,
     fontScale: ReaderFontScale.values[p.getInt('fontScale') ?? 1],
     lineHeight: p.getDouble('lineHeight') ?? 1.7,
     pagePadding: p.getDouble('pagePadding') ?? 20,

@@ -4,129 +4,254 @@ on:
   pull_request:
     branches: [main]
   push:
-    tags: ["v*"]
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing version tag on the selected commit. Leave empty for an APK build.'
+        required: false
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: android-release-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FLUTTER_VERSION: 3.44.6
   RUST_VERSION: 1.97.0
   FRB_CODEGEN_VERSION: 2.12.0
+  CARGO_EXPAND_VERSION: 1.0.112
+  ANDROID_PLATFORM: android-36
+  ANDROID_BUILD_TOOLS: 36.0.0
+  ANDROID_NDK_VERSION: 28.2.13676358
+  APK_ABIS: armeabi-v7a arm64-v8a x86_64
 
 jobs:
-  build-android:
-    name: Build Android APKs
+  build:
+    name: Verify and build Android APKs
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-
+    outputs:
+      release_tag: ${{ steps.version.outputs.release_tag }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - name: Resolve the application version and release tag
+        id: version
+        shell: bash
+        env:
+          MANUAL_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version="$(sed -nE 's/^version: ([^+[:space:]]+)\+[0-9]+[[:space:]]*$/\1/p' pubspec.yaml)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo '::error::pubspec.yaml must declare a version and numeric Android build number.'
+            exit 1
+          fi
+          tag="$MANUAL_RELEASE_TAG"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ -n "$tag" && "$tag" != "$GITHUB_REF_NAME" ]]; then
+              echo '::error::The supplied release tag differs from the selected tag.'
+              exit 1
+            fi
+            tag="$GITHUB_REF_NAME"
+          fi
+          if [[ -n "$tag" ]]; then
+            if [[ "$tag" != "v$version" ]]; then
+              echo "::error::The release tag must match pubspec.yaml (v$version)."
+              exit 1
+            fi
+            if ! tag_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")" ||
+                [[ "$tag_commit" != "$(git rev-parse HEAD)" ]]; then
+              echo '::error::The release tag must already point to the checked-out commit.'
+              exit 1
+            fi
+          fi
+          printf 'app_version=%s\nrelease_tag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
           cache: gradle
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
+      - name: Set up Rust and Android targets
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
 
       - name: Restore Rust build cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
-          key: android-${{ hashFiles('rust/Cargo.lock', 'rust_builder/**') }}
+          key: android-${{ env.ANDROID_NDK_VERSION }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
-      - name: Install flutter_rust_bridge code generator
-        run: cargo install flutter_rust_bridge_codegen --version "$FRB_CODEGEN_VERSION" --locked
-
-      - name: Fetch Flutter packages
-        run: flutter pub get
-
-      - name: Analyze Cargokit build tool
-        working-directory: rust_builder/cargokit/build_tool
+      - name: Install Android SDK components
+        shell: bash
         run: |
-          dart pub get
-          dart analyze --fatal-infos
+          sdkmanager "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" \
+            "ndk;$ANDROID_NDK_VERSION" 'cmake;3.22.1'
+
+      - name: Fetch locked Flutter and Cargokit dependencies
+        shell: bash
+        run: |
+          flutter pub get --enforce-lockfile
+          (cd rust_builder/cargokit/build_tool && dart pub get --enforce-lockfile && dart analyze --fatal-infos)
 
       - name: Generate Rust bridge bindings
-        run: flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
-
-      - name: Test Rust library
-        run: cargo test --locked --manifest-path rust/Cargo.toml
-
-      - name: Analyze and test Flutter application
+        shell: bash
         run: |
-          flutter analyze --fatal-infos lib test integration_test
-          flutter test test
+          cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
+          cargo install flutter_rust_bridge_codegen --version "$FRB_CODEGEN_VERSION" --locked
+          flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
 
-      - name: Require release signing secrets for tag builds
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Test Rust and Flutter
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path rust/Cargo.toml
+          flutter analyze --no-pub --fatal-infos lib test integration_test
+          flutter test --no-pub test
+
+      - name: Build split APKs
+        shell: bash
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          test -n "$ANDROID_KEYSTORE_BASE64"
-          test -n "$ANDROID_KEYSTORE_PASSWORD"
-          test -n "$ANDROID_KEY_ALIAS"
-          test -n "$ANDROID_KEY_PASSWORD"
+          CARGOKIT_RUST_TOOLCHAIN: ${{ env.RUST_VERSION }}
+          VELORA_UNSIGNED_APKS: ${{ steps.version.outputs.release_tag != '' && '1' || '0' }}
+        run: flutter build apk --no-pub --release --split-per-abi --target-platform android-arm,android-arm64,android-x64
 
-      - name: Configure Android release signing
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Verify and stage each ABI
+        shell: bash
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/velora-release.jks
-          {
-            printf 'storeFile=velora-release.jks\n'
-            printf 'storePassword=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
-            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
-            printf 'keyPassword=%s\n' "$ANDROID_KEY_PASSWORD"
-          } > android/key.properties
+          aapt2="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/aapt2"
+          mkdir -p apks
+          for abi in $APK_ABIS; do
+            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            test -s "$apk"
+            manifest="$("$aapt2" dump badging "$apk")"
+            if [[ "$manifest" != *"name='com.nlue.velora' "* || "$manifest" != *"versionName='$APP_VERSION'"* ]]; then
+              echo "::error::Unexpected Android package or version for $abi."
+              exit 1
+            fi
+            native_abis="$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && $3 ~ /\.so$/ { print $2 }' | sort -u)"
+            if [[ "$native_abis" != "$abi" ]]; then
+              echo "::error::APK for $abi has unexpected native architectures."
+              exit 1
+            fi
+            for library in libapp.so libflutter.so librust_lib_velora.so; do
+              unzip -tq "$apk" "lib/$abi/$library"
+            done
+            cp "$apk" "apks/app-$abi-release.apk"
+          done
+          (cd apks && sha256sum app-*-release.apk > SHA256SUMS.txt)
 
-      - name: Build split release APKs
-        run: flutter build apk --release --split-per-abi
-
-      - name: Stage release files
-        run: |
-          mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-*-release.apk dist/
-          sha256sum dist/*.apk > dist/SHA256SUMS.txt
-
-      - name: Upload APK build artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload compiled APKs
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: velora-android-${{ github.sha }}
-          path: dist/
+          name: velora-android-build
+          path: apks/
           if-no-files-found: error
+          overwrite: true
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+  release:
+    name: Sign and publish GitHub Release
+    needs: build
+    if: ${{ needs.build.outputs.release_tag != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+    steps:
+      - name: Set up Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
-          generate_release_notes: true
-          files: |
-            dist/*.apk
-            dist/SHA256SUMS.txt
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android signing tools
+        shell: bash
+        run: sdkmanager "build-tools;$ANDROID_BUILD_TOOLS"
+
+      - name: Download this run's APKs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: velora-android-build
+          path: apks
+
+      - name: Sign and verify all APKs
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for secret in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!secret}" ]]; then
+              echo "::error::Missing repository secret $secret."
+              exit 1
+            fi
+          done
+          (cd apks && sha256sum --check --strict SHA256SUMS.txt)
+          umask 077
+          keystore="$(mktemp)"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          certificate="$(keytool -exportcert -keystore "$keystore" -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f 1)"
+          signing_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          mkdir -p dist
+          for abi in $APK_ABIS; do
+            apk="dist/velora-$RELEASE_TAG-android-$abi.apk"
+            "$signing_tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+              --out "$apk" "apks/app-$abi-release.apk"
+            signature="$("$signing_tools/apksigner" verify --verbose --print-certs "$apk")"
+            if [[ "$signature" != *"Signer #1 certificate SHA-256 digest: $certificate"* ||
+                  "$signature" != *'Verified using v2 scheme (APK Signature Scheme v2): true'* ]]; then
+              echo "::error::Signing certificate or APK signature verification failed for $abi."
+              exit 1
+            fi
+            "$signing_tools/zipalign" -c -P 16 4 "$apk"
+          done
+          (cd dist && sha256sum ./*.apk > SHA256SUMS.txt && sha256sum --check --strict SHA256SUMS.txt)
+
+      - name: Publish the verified APKs and SHA-256 manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$draft" != true ]]; then
+              echo "Release $RELEASE_TAG is already published."
+              exit 0
+            fi
+          else
+            prerelease=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then prerelease+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes \
+              --title "Velora $RELEASE_TAG" "${prerelease[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" --clobber dist/*.apk dist/SHA256SUMS.txt
+          gh release edit "$RELEASE_TAG" --draft=false
